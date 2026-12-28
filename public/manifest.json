@@ -1,0 +1,17 @@
+{
+  "name": "Habesha Group-Buy — ሐበሻ ግሩፕ-ባይ",
+  "short_name": "Group-Buy",
+  "description": "Social Group-Buy E-Commerce Platform with ArifPay & telebirr Escrow for Addis Ababa & Sebeta Hawas.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b3f2d",
+  "theme_color": "#0f5c42",
+  "lang": "am",
+  "icons": [
+    {
+      "src": "/uploads/teff_25kg.webp",
+      "sizes": "640x480",
+      "type": "image/webp"
+    }
+  ]
+}

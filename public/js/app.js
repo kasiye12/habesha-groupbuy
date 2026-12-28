@@ -1,0 +1,1450 @@
+import { api, getToken, setToken } from './api.js?v=2';
+import { t } from './i18n.js?v=3';
+import { renderAdminPanel } from './adminPanel.js';
+import { renderVendorPanel } from './vendorPanel.js';
+
+const savedLoc = (() => {
+  try { return JSON.parse(localStorage.getItem('hgb_user_loc') || 'null'); } catch { return null; }
+})();
+
+const state = {
+  lang: localStorage.getItem('hgb_lang') || 'am',
+  view: 'shop',
+  zone: localStorage.getItem('hgb_zone') || 'addis_ababa',
+  userLocation: savedLoc,
+  groupSort: 'nearest',
+  category: 'all',
+  search: '',
+  user: null,
+  publicConfig: null,
+  categories: [],
+  products: [],
+  adminTab: 'overview',
+  isTgMiniApp: false,
+};
+
+function fmtDistance(km) {
+  if (km === null || km === undefined || Number.isNaN(Number(km))) return '';
+  const n = Number(km);
+  if (n < 1) return `${Math.max(50, Math.round(n * 1000))} m`;
+  return `${n.toFixed(n < 10 ? 1 : 0)} km`;
+}
+
+function locationQueryString() {
+  if (!state.userLocation || !Number.isFinite(Number(state.userLocation.lat))) return '';
+  return `lat=${encodeURIComponent(state.userLocation.lat)}&lng=${encodeURIComponent(state.userLocation.lng)}`;
+}
+
+function renderGroupLocationHtml(g) {
+  const locName = g.location_name || (g.location_zone === 'sebeta_hawas' ? 'Sebeta Hawas' : 'Addis Ababa');
+  const distText = fmtDistance(g.distance_km);
+  const isNear = g.distance_km !== null && g.distance_km !== undefined && Number(g.distance_km) <= 5;
+  const hasCoords = g.latitude !== null && g.latitude !== undefined && g.longitude !== null && g.longitude !== undefined;
+  return `<div class="group-loc-row">
+    <span>📍 ${esc(locName)}</span>
+    ${distText ? `<span class="distance-badge ${isNear ? 'near' : ''}">${esc(distText)} ${esc(t(state.lang, 'distanceAway'))}</span>` : ''}
+    ${hasCoords ? `<a class="map-link" href="https://www.google.com/maps?q=${encodeURIComponent(`${g.latitude},${g.longitude}`)}" target="_blank" rel="noopener noreferrer">${esc(t(state.lang, 'viewMap'))}</a>` : ''}
+  </div>`;
+}
+
+function saveUserLocation(loc) {
+  state.userLocation = loc;
+  if (loc) {
+    localStorage.setItem('hgb_user_loc', JSON.stringify(loc));
+    if (loc.zone) {
+      state.zone = loc.zone;
+      localStorage.setItem('hgb_zone', loc.zone);
+    }
+  } else {
+    localStorage.removeItem('hgb_user_loc');
+  }
+}
+
+async function openLocationPickerDialog() {
+  haptic('light');
+  let presets = [];
+  try {
+    const r = await api('/api/locations/presets');
+    presets = r.locations || [];
+  } catch (_) {}
+
+  openGenericDialog(state.lang === 'am' ? 'ቦታዎን ይምረጡ (ቅርብ ቡድኖችን ለማየት)' : 'Set Your Location (Find Nearest Groups)', `
+    <p style="margin-top:0;font-size:0.86rem;color:var(--text-muted)">
+      ${state.lang === 'am'
+        ? 'ከእርስዎ ቅርብ የሆኑ የቡድን ግዢዎችን እና ርቀታቸውን በኪሎ ሜትር ለማየት GPS ይጠቀሙ ወይም አካባቢዎን ይምረጡ።'
+        : 'Use GPS or pick your neighborhood in Addis Ababa / Sebeta Hawas to see distance to each group creator.'}
+    </p>
+    <div class="flex-gap" style="margin-block-end:0.65rem">
+      <button type="button" class="btn btn-primary" id="lpGpsBtn" style="flex:1">📡 ${esc(t(state.lang, 'useMyGps'))}</button>
+      ${state.userLocation ? `<button type="button" class="btn btn-outline" id="lpClearBtn">Clear</button>` : ''}
+    </div>
+    <div id="lpStatus" style="font-size:0.8rem;color:var(--text-muted)"></div>
+    <div class="loc-presets">
+      ${presets.map((p, idx) => `<button type="button" class="btn btn-sm btn-outline loc-preset-btn" data-preset="${idx}">📍 ${esc(p.name)}</button>`).join('')}
+    </div>
+  `);
+
+  document.querySelector('#lpGpsBtn')?.addEventListener('click', () => {
+    const st = document.querySelector('#lpStatus');
+    if (!navigator.geolocation) {
+      st.textContent = 'GPS not supported on this browser. Please select a neighborhood below.';
+      return;
+    }
+    st.textContent = 'Detecting your GPS location…';
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        saveUserLocation({
+          lat: Number(pos.coords.latitude.toFixed(6)),
+          lng: Number(pos.coords.longitude.toFixed(6)),
+          label: `GPS (${pos.coords.latitude.toFixed(3)}, ${pos.coords.longitude.toFixed(3)})`,
+          source: 'gps',
+        });
+        document.querySelector('#genericDialog')?.close();
+        toast(state.lang === 'am' ? 'ቦታዎ ተገኝቷል! ርቀቶች እየተሰሉ ነው።' : 'Location set! Showing nearest groups.');
+        renderApp();
+      },
+      (err) => {
+        st.textContent = `Could not get GPS (${err.message}). Choose your neighborhood below.`;
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  });
+
+  document.querySelector('#lpClearBtn')?.addEventListener('click', () => {
+    saveUserLocation(null);
+    document.querySelector('#genericDialog')?.close();
+    renderApp();
+  });
+
+  document.querySelectorAll('[data-preset]').forEach((b) => b.addEventListener('click', () => {
+    const p = presets[Number(b.dataset.preset)];
+    if (!p) return;
+    saveUserLocation({ lat: p.lat, lng: p.lng, label: p.name, zone: p.zone, source: 'preset' });
+    document.querySelector('#genericDialog')?.close();
+    toast(`Location: ${p.name}`);
+    renderApp();
+  }));
+}
+
+function esc(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function fmtMoney(v) {
+  return `${Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })} ETB`;
+}
+
+function fmtCountdown(expiresAt) {
+  const diff = new Date(expiresAt).getTime() - Date.now();
+  if (diff <= 0) return '00:00:00';
+  const h = Math.floor(diff / 3600000);
+  const m = Math.floor((diff % 3600000) / 60000);
+  const s = Math.floor((diff % 60000) / 1000);
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function haptic(kind = 'light') {
+  try {
+    const hf = window.Telegram?.WebApp?.HapticFeedback;
+    if (!hf) return;
+    if (kind === 'success' || kind === 'error' || kind === 'warning') hf.notificationOccurred(kind);
+    else hf.impactOccurred(kind);
+  } catch (_) {}
+}
+
+function syncTelegramBackButton() {
+  const tg = window.Telegram?.WebApp;
+  if (!tg?.BackButton) return;
+  const hasOpenDialog = Boolean(document.querySelector('dialog[open]'));
+  if (hasOpenDialog || state.view !== 'shop') tg.BackButton.show();
+  else tg.BackButton.hide();
+}
+
+function toast(msg, type = 'ok') {
+  if (type === 'error') haptic('error');
+  else if (type === 'warn') haptic('warning');
+  else haptic('success');
+
+  const region = document.querySelector('#toastRegion');
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  el.textContent = msg;
+  region.appendChild(el);
+  setTimeout(() => el.remove(), 4200);
+}
+
+// Safari fallback for <dialog closedby="any"> per Modern Web Guidance
+if (!('closedBy' in HTMLDialogElement.prototype)) {
+  const outside = (e, dialog) => {
+    const r = dialog.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
+    let pressedOutside = false;
+    dialog.addEventListener('pointerdown', (e) => { pressedOutside = outside(e, dialog); });
+    dialog.addEventListener('pointerup', (e) => { if (pressedOutside && outside(e, dialog)) dialog.close(); });
+  }
+}
+
+document.querySelectorAll('dialog').forEach((dlg) => {
+  dlg.addEventListener('close', syncTelegramBackButton);
+});
+
+document.querySelectorAll('[data-close-dialog]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    haptic('light');
+    document.getElementById(btn.dataset.closeDialog)?.close();
+  });
+});
+
+function showModal(dlg) {
+  if (!dlg.open) dlg.showModal();
+  syncTelegramBackButton();
+}
+
+function openGenericDialog(title, html) {
+  const dlg = document.querySelector('#genericDialog');
+  document.querySelector('#genericDialogTitle').textContent = title;
+  document.querySelector('#genericDialogBody').innerHTML = html;
+  showModal(dlg);
+}
+
+function updateChromeText() {
+  document.documentElement.lang = state.lang;
+  document.body.classList.toggle('is-tg-miniapp', state.isTgMiniApp);
+  document.querySelector('#brandTitleText').textContent = t(state.lang, 'brandTitle');
+  document.querySelector('#brandSubText').textContent = t(state.lang, 'brandSub');
+
+  const navMap = {
+    shop: 'navShop',
+    groups: 'navGroups',
+    orders: 'navOrders',
+    profile: 'navProfile',
+    vendor: 'navVendor',
+    admin: 'navAdmin',
+  };
+  document.querySelectorAll('.nav-btn').forEach((b) => {
+    b.textContent = t(state.lang, navMap[b.dataset.view]);
+    if (b.dataset.view === state.view) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  });
+  document.querySelectorAll('.bottom-nav button').forEach((b) => {
+    const lbl = b.querySelector('.bn-lbl');
+    if (lbl) lbl.textContent = t(state.lang, navMap[b.dataset.view]);
+    if (b.dataset.view === state.view) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  });
+  document.querySelectorAll('.lang-toggle button').forEach((b) => {
+    b.setAttribute('aria-pressed', String(b.dataset.lang === state.lang));
+  });
+
+  // Inside Telegram Mini-App, show quick role shortcut in bottom nav if user is vendor/admin/rider
+  const bnAdmin = document.querySelector('#bnAdminBtn');
+  if (bnAdmin) {
+    if (state.user?.role === 'vendor') {
+      bnAdmin.dataset.view = 'vendor';
+      bnAdmin.querySelector('span').textContent = '🏪';
+      bnAdmin.querySelector('.bn-lbl').textContent = t(state.lang, 'navVendor');
+    } else {
+      bnAdmin.dataset.view = 'admin';
+      bnAdmin.querySelector('span').textContent = '🛡️';
+      bnAdmin.querySelector('.bn-lbl').textContent = t(state.lang, 'navAdmin');
+    }
+  }
+
+  const authArea = document.querySelector('#authArea');
+  if (state.user) {
+    authArea.innerHTML = `
+      <span class="badge badge-ok" title="${esc(state.user.phone)}">${esc(state.user.full_name.split(' ')[0])} · ${esc(state.user.role)}</span>
+      ${state.isTgMiniApp ? '' : `<button type="button" class="btn btn-sm btn-outline" id="signOutBtn">${esc(t(state.lang, 'signOut'))}</button>`}
+    `;
+    authArea.querySelector('#signOutBtn')?.addEventListener('click', () => {
+      setToken('');
+      state.user = null;
+      toast(state.lang === 'am' ? 'ወጥተዋል።' : 'Signed out.');
+      renderApp();
+    });
+  } else {
+    authArea.innerHTML = `<button type="button" class="btn btn-sm btn-primary" id="signInBtn">${esc(t(state.lang, 'signIn'))}</button>`;
+    authArea.querySelector('#signInBtn').addEventListener('click', () => openAuthDialog('login'));
+  }
+
+  renderGatewayBanner();
+  syncTelegramBackButton();
+}
+
+function renderGatewayBanner() {
+  const banner = document.querySelector('#gatewayBanner');
+  const cfg = state.publicConfig;
+  if (!cfg) { banner.innerHTML = ''; return; }
+
+  if (!cfg.arifpay_configured && !cfg.simulator_enabled) {
+    const isAdminOrGuest = !state.user || state.user.role === 'admin';
+    banner.innerHTML = `<div class="gateway-banner warn">
+      <span>⚠️ ${esc(t(state.lang, 'gatewayMissing'))}</span>
+      ${isAdminOrGuest ? `<button type="button" class="btn btn-sm btn-accent" id="bannerSettingsBtn">${esc(t(state.lang, 'openSettings'))}</button>` : ''}
+    </div>`;
+    banner.querySelector('#bannerSettingsBtn')?.addEventListener('click', () => {
+      state.view = 'admin';
+      state.adminTab = 'settings';
+      renderApp();
+    });
+  } else if (cfg.simulator_enabled && !cfg.arifpay_configured) {
+    banner.innerHTML = `<div class="gateway-banner sim">
+      <span>🧪 ${esc(t(state.lang, 'gatewaySim'))}</span>
+      <button type="button" class="btn btn-sm btn-outline" id="bannerSettingsBtn">${esc(t(state.lang, 'openSettings'))}</button>
+    </div>`;
+    banner.querySelector('#bannerSettingsBtn')?.addEventListener('click', () => {
+      state.view = 'admin';
+      state.adminTab = 'settings';
+      renderApp();
+    });
+  } else {
+    banner.innerHTML = `<div class="gateway-banner ok">
+      <span>✅ ${esc(t(state.lang, 'gatewayLive'))} (${esc(cfg.arifpay_mode.toUpperCase())}) ${cfg.simulator_enabled ? '· Simulator ON' : ''}</span>
+    </div>`;
+  }
+}
+
+async function refreshPublicConfig() {
+  state.publicConfig = await api('/api/config/public');
+  renderGatewayBanner();
+}
+
+function openAuthDialog(mode = 'login') {
+  const dlg = document.querySelector('#authDialog');
+  const body = document.querySelector('#authDialogBody');
+  document.querySelector('#authDialogTitle').textContent = mode === 'register' ? 'Create Account / መዝግብ' : mode === 'otp' ? 'Phone OTP Login' : 'Sign In / ግባ';
+
+  body.innerHTML = `
+    <div class="subtabs" style="margin-block-end:0.85rem">
+      <button type="button" class="subtab" data-authmode="login" aria-selected="${mode === 'login'}">Password</button>
+      <button type="button" class="subtab" data-authmode="otp" aria-selected="${mode === 'otp'}">Phone OTP</button>
+      <button type="button" class="subtab" data-authmode="register" aria-selected="${mode === 'register'}">Register</button>
+    </div>
+    <div id="authModeBody"></div>
+  `;
+
+  body.querySelectorAll('[data-authmode]').forEach((b) => b.addEventListener('click', () => openAuthDialog(b.dataset.authmode)));
+  const slot = body.querySelector('#authModeBody');
+
+  if (mode === 'login') {
+    slot.innerHTML = `
+      <form id="loginForm">
+        <div class="field">
+          <label for="lId">Phone or Email</label>
+          <input id="lId" name="identifier" type="text" required autocomplete="username" placeholder="+251911000005 or admin@habeshagroupbuy.et" autofocus />
+        </div>
+        <div class="field">
+          <label for="lPw">Password</label>
+          <div class="password-wrap">
+            <input id="lPw" name="password" type="password" required autocomplete="current-password" />
+            <button type="button" id="lPwToggle" aria-pressed="false">Show</button>
+          </div>
+        </div>
+        <button type="submit" class="btn btn-primary" style="width:100%">Sign In</button>
+      </form>
+      <div class="demo-accounts-box">
+        <strong>Demo Accounts (click to fill):</strong>
+        <div class="flex-gap" style="margin-top:0.4rem">
+          <button type="button" class="btn btn-sm btn-outline" data-demo="+251911000005|Buyer@2026">Buyer</button>
+          <button type="button" class="btn btn-sm btn-outline" data-demo="+251911000002|Vendor@2026">Vendor</button>
+          <button type="button" class="btn btn-sm btn-outline" data-demo="+251911000004|Rider@2026">Rider</button>
+          <button type="button" class="btn btn-sm btn-outline" data-demo="admin@habeshagroupbuy.et|Admin@2026">Admin</button>
+        </div>
+      </div>
+    `;
+    slot.querySelector('#lPwToggle').addEventListener('click', (e) => {
+      const inp = slot.querySelector('#lPw');
+      const show = inp.type === 'password';
+      inp.type = show ? 'text' : 'password';
+      e.target.textContent = show ? 'Hide' : 'Show';
+      e.target.setAttribute('aria-pressed', String(show));
+    });
+    slot.querySelectorAll('[data-demo]').forEach((b) => b.addEventListener('click', () => {
+      const [id, pw] = b.dataset.demo.split('|');
+      slot.querySelector('#lId').value = id;
+      slot.querySelector('#lPw').value = pw;
+    }));
+    slot.querySelector('#loginForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        const res = await api('/api/auth/login', {
+          method: 'POST',
+          body: { identifier: e.target.identifier.value, password: e.target.password.value },
+        });
+        setToken(res.token);
+        state.user = res.user;
+        dlg.close();
+        toast(`Welcome, ${res.user.full_name}!`);
+        renderApp();
+      } catch (err) { toast(err.message, 'error'); }
+    });
+  } else if (mode === 'otp') {
+    slot.innerHTML = `
+      <form id="otpReqForm">
+        <div class="field">
+          <label for="oPhone">Ethiopian Phone Number</label>
+          <input id="oPhone" name="phone" type="tel" required placeholder="+251911223344" autocomplete="tel" />
+        </div>
+        <button type="submit" class="btn btn-outline" style="width:100%">Send 6-Digit OTP</button>
+      </form>
+      <div id="otpDevHint" style="margin-top:0.5rem"></div>
+      <form id="otpVerifyForm" style="margin-top:0.85rem">
+        <div class="field">
+          <label for="oCode">Enter 6-Digit OTP</label>
+          <input id="oCode" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="\\d{6}" required />
+        </div>
+        <button type="submit" class="btn btn-primary" style="width:100%">Verify & Sign In</button>
+      </form>
+    `;
+    slot.querySelector('#otpReqForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        const r = await api('/api/auth/otp/request', { method: 'POST', body: { phone: e.target.phone.value } });
+        toast('OTP sent!');
+        if (r.dev_otp_preview) {
+          slot.querySelector('#otpDevHint').innerHTML = `<div class="gateway-banner sim">Dev OTP Preview (SMS not configured): <strong class="mono">${esc(r.dev_otp_preview)}</strong></div>`;
+        }
+      } catch (err) { toast(err.message, 'error'); }
+    });
+    slot.querySelector('#otpVerifyForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        const phone = slot.querySelector('#oPhone').value;
+        const r = await api('/api/auth/otp/verify', { method: 'POST', body: { phone, code: e.target.code.value } });
+        setToken(r.token);
+        state.user = r.user;
+        dlg.close();
+        toast(`Welcome, ${r.user.full_name}!`);
+        renderApp();
+      } catch (err) { toast(err.message, 'error'); }
+    });
+  } else {
+    slot.innerHTML = `
+      <form id="regForm">
+        <div class="field"><label for="rName">Full Name *</label><input id="rName" name="full_name" required autocomplete="name" /></div>
+        <div class="field"><label for="rPhone">Phone (+251...) *</label><input id="rPhone" name="phone" type="tel" required placeholder="+251911223344" autocomplete="tel" /></div>
+        <div class="field"><label for="rRole">Account Type</label>
+          <select id="rRole" name="role"><option value="customer">Customer (Shopper)</option><option value="vendor">Vendor (Wholesaler / Retailer)</option></select>
+        </div>
+        <div class="field"><label for="rZone">Delivery Zone</label>
+          <select id="rZone" name="zone"><option value="addis_ababa">Addis Ababa</option><option value="sebeta_hawas">Sebeta Hawas</option></select>
+        </div>
+        <div class="field"><label for="rPw">Password *</label><input id="rPw" name="password" type="password" minlength="6" required autocomplete="new-password" /></div>
+        <button type="submit" class="btn btn-primary" style="width:100%">Create Account</button>
+      </form>
+    `;
+    slot.querySelector('#regForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      try {
+        const r = await api('/api/auth/register', {
+          method: 'POST',
+          body: {
+            full_name: f.full_name.value, phone: f.phone.value, role: f.role.value,
+            zone: f.zone.value, password: f.password.value, language: state.lang,
+          },
+        });
+        setToken(r.token);
+        state.user = r.user;
+        dlg.close();
+        toast('Account created!');
+        renderApp();
+      } catch (err) { toast(err.message, 'error'); }
+    });
+  }
+
+  showModal(dlg);
+}
+
+function buildShareUrls(product, groupCode = null) {
+  const botUser = state.publicConfig?.telegram_bot_username;
+  const publicOrigin = (location.protocol === 'https:' ? location.origin : (state.publicConfig?.public_app_url || location.origin)).replace(/\/+$/, '');
+  const webUrl = `${publicOrigin}/?product=${product.id || product.product_id}${groupCode ? `&group=${encodeURIComponent(groupCode)}` : ''}`;
+  const tgMiniAppUrl = botUser
+    ? `https://t.me/${botUser}?start=${groupCode ? `group_${encodeURIComponent(groupCode)}` : `prod_${product.id || product.product_id}`}`
+    : webUrl;
+  return { webUrl, tgMiniAppUrl, botUser };
+}
+
+function openShareDialog(product, groupCode = null) {
+  haptic('light');
+  const dlg = document.querySelector('#shareDialog');
+  const title = state.lang === 'am' ? product.title_am : product.title_en;
+  const { webUrl, tgMiniAppUrl, botUser } = buildShareUrls(product, groupCode);
+  const shareText = `Join my group buy for "${title}" at ${fmtMoney(product.group_price)} (Save ${product.discount_percent || 0}%)! Escrow protected via ArifPay/telebirr:`;
+  const tgShareHref = `https://t.me/share/url?url=${encodeURIComponent(tgMiniAppUrl)}&text=${encodeURIComponent(shareText)}`;
+  const waShareHref = `https://wa.me/?text=${encodeURIComponent(`${shareText} ${webUrl}`)}`;
+
+  document.querySelector('#shareDialogBody').innerHTML = `
+    <p style="margin-top:0;font-size:0.9rem"><strong>${esc(title)}</strong></p>
+    <p style="font-size:0.84rem;color:var(--text-muted)">${esc(shareText)}</p>
+    <div class="flex-gap" style="margin-block-end:0.9rem">
+      <button type="button" class="btn btn-primary" id="shareTgActionBtn">Share on Telegram</button>
+      <button type="button" class="btn btn-accent" id="shareWaActionBtn">Share on WhatsApp</button>
+    </div>
+    ${botUser ? `
+      <div class="field">
+        <label for="tgMiniUrl">Telegram Mini-App Deep Link</label>
+        <div class="flex-gap">
+          <input id="tgMiniUrl" type="text" readonly value="${esc(tgMiniAppUrl)}" style="flex:1" />
+          <button type="button" class="btn btn-outline" id="copyTgBtn">Copy</button>
+        </div>
+      </div>
+    ` : ''}
+    <div class="field">
+      <label for="tiktokCopyUrl">Web Link (TikTok bio / comments)</label>
+      <div class="flex-gap">
+        <input id="tiktokCopyUrl" type="text" readonly value="${esc(webUrl)}" style="flex:1" />
+        <button type="button" class="btn btn-outline" id="copyLinkBtn">Copy</button>
+      </div>
+    </div>
+  `;
+  document.querySelector('#shareTgActionBtn')?.addEventListener('click', () => {
+    if (window.Telegram?.WebApp?.openTelegramLink) {
+      window.Telegram.WebApp.openTelegramLink(tgShareHref);
+    } else {
+      window.open(tgShareHref, '_blank', 'noopener,noreferrer');
+    }
+  });
+  document.querySelector('#shareWaActionBtn')?.addEventListener('click', () => {
+    if (window.Telegram?.WebApp?.openLink) {
+      window.Telegram.WebApp.openLink(waShareHref);
+    } else {
+      window.open(waShareHref, '_blank', 'noopener,noreferrer');
+    }
+  });
+  document.querySelector('#copyTgBtn')?.addEventListener('click', async () => {
+    await navigator.clipboard?.writeText(tgMiniAppUrl).catch(() => {});
+    toast('Telegram Mini-App link copied!');
+  });
+  document.querySelector('#copyLinkBtn').addEventListener('click', async () => {
+    await navigator.clipboard?.writeText(webUrl).catch(() => {});
+    toast('Link copied!');
+  });
+  showModal(dlg);
+}
+
+async function openProductDetail(productId) {
+  haptic('light');
+  const dlg = document.querySelector('#productDialog');
+  const body = document.querySelector('#productDialogBody');
+  document.querySelector('#productDialogTitle').textContent = state.lang === 'am' ? 'የምርት ዝርዝር' : 'Product Details';
+  body.innerHTML = `<div class="empty-state">Loading…</div>`;
+  showModal(dlg);
+
+  try {
+    const locQs = locationQueryString();
+    const { product } = await api(`/api/products/${productId}${locQs ? `?${locQs}` : ''}`);
+    const title = state.lang === 'am' ? product.title_am : product.title_en;
+    const desc = state.lang === 'am' ? (product.description_am || product.description_en) : (product.description_en || product.description_am);
+    const feeAddis = state.publicConfig?.delivery_fees?.addis_ababa ?? 60;
+    const feeSebeta = state.publicConfig?.delivery_fees?.sebeta_hawas ?? 95;
+    const discountPct = product.regular_price > 0
+      ? Math.round(((Number(product.regular_price) - Number(product.group_price)) / Number(product.regular_price)) * 100)
+      : 0;
+    product.discount_percent = discountPct;
+
+    document.querySelector('#productDialogTitle').textContent = title;
+    body.innerHTML = `
+      ${product.image_path ? `<img src="${esc(product.image_path)}" alt="${esc(title)}" class="detail-hero-img" />` : ''}
+      <div class="row-between" style="margin-block-end:0.45rem">
+        <div class="price-row">
+          <span class="price-group">${fmtMoney(product.group_price)}</span>
+          <span class="price-regular">${fmtMoney(product.regular_price)}</span>
+        </div>
+        <span class="badge badge-warn">${esc(t(state.lang, 'save'))} ${discountPct}%</span>
+      </div>
+      <div class="product-meta" style="margin-block-end:0.65rem">
+        <span class="meta-chip">🏪 ${esc(product.vendor_name || '')}</span>
+        <span class="meta-chip">👥 ${product.target_group_size} buyers · ${product.group_duration_hours}h</span>
+        <span class="meta-chip">📦 ${product.stock_qty} in stock</span>
+        ${product.expiry_date ? `<span class="meta-chip">📅 ${esc(t(state.lang, 'expiryLabel'))} ${esc(String(product.expiry_date).slice(0, 10))}</span>` : ''}
+        ${product.warranty_months ? `<span class="meta-chip">🛠️ ${esc(t(state.lang, 'warrantyLabel'))} ${product.warranty_months} ${esc(t(state.lang, 'months'))}</span>` : ''}
+      </div>
+      <p style="font-size:0.9rem;color:var(--text-muted);margin:0 0 0.7rem">${esc(desc || '')}</p>
+      <div class="escrow-note-bar">🛡️ ${esc(t(state.lang, 'escrowGuarantee'))}</div>
+      <div style="font-size:0.82rem;color:var(--text-muted);margin-block-end:0.85rem">
+        🚚 ${esc(t(state.lang, 'zoneAddis'))}: <strong>${fmtMoney(feeAddis)}</strong> · ${esc(t(state.lang, 'zoneSebeta'))}: <strong>${fmtMoney(feeSebeta)}</strong>
+      </div>
+
+      ${product.open_groups?.length ? `
+        <h3 style="font-size:0.95rem;margin:0 0 0.5rem">🔥 ${esc(t(state.lang, 'groupsTitle'))}</h3>
+        <div class="open-groups" style="margin-block-end:0.9rem">
+          ${product.open_groups.map((g) => {
+            const pct = Math.min(100, Math.round((Number(g.paid_count) / Number(g.target_size)) * 100));
+            return `
+              <div class="group-slot-row">
+                <div class="group-progress-wrap">
+                  <div class="group-progress-label">
+                    <span>${esc(g.code)} · ${g.slots_remaining} ${esc(t(state.lang, 'slotsLeft'))}</span>
+                    <span class="countdown" data-expires="${esc(g.expires_at)}">${fmtCountdown(g.expires_at)}</span>
+                  </div>
+                  <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+                  ${renderGroupLocationHtml(g)}
+                </div>
+                <button type="button" class="btn btn-sm btn-accent" data-det-join="${g.id}" ${g.slots_remaining <= 0 ? 'disabled' : ''}>${esc(t(state.lang, 'joinGroup'))}</button>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      ` : ''}
+
+      <div class="card-actions">
+        <button type="button" class="btn btn-primary" id="detStartGroup">${esc(t(state.lang, 'startGroup'))}</button>
+        <button type="button" class="btn btn-outline" id="detShare">${esc(t(state.lang, 'shareBtn'))}</button>
+      </div>
+    `;
+
+    body.querySelector('#detStartGroup').addEventListener('click', () => {
+      dlg.close();
+      openCheckoutDialog(product, null);
+    });
+    body.querySelector('#detShare').addEventListener('click', () => {
+      openShareDialog(product, product.open_groups?.[0]?.code || null);
+    });
+    body.querySelectorAll('[data-det-join]').forEach((b) => b.addEventListener('click', () => {
+      const grp = product.open_groups.find((g) => String(g.id) === b.dataset.detJoin);
+      if (grp) {
+        dlg.close();
+        openCheckoutDialog(product, grp);
+      }
+    }));
+  } catch (err) {
+    body.innerHTML = `<div class="empty-state" style="color:var(--danger)">${esc(err.message)}</div>`;
+  }
+}
+
+function openCheckoutDialog(product, group = null) {
+  haptic('medium');
+  if (!state.user) {
+    toast(state.lang === 'am' ? 'እባክዎ መጀመሪያ ይግቡ።' : 'Please sign in first to join a group.', 'warn');
+    openAuthDialog('login');
+    return;
+  }
+
+  const dlg = document.querySelector('#checkoutDialog');
+  const body = document.querySelector('#checkoutDialogBody');
+  const cfg = state.publicConfig || {};
+  const methods = cfg.payment_methods?.length ? cfg.payment_methods : [{ code: 'TELEBIRR_USSD', label: 'telebirr (USSD Direct)' }];
+  const title = state.lang === 'am' ? product.title_am : product.title_en;
+  const needsRealPhone = /^\+251000/.test(state.user.phone || '');
+
+  const feeForZone = (z) => Number(cfg.delivery_fees?.[z] ?? (z === 'sebeta_hawas' ? 95 : 60));
+
+  body.innerHTML = `
+    <form id="checkoutForm">
+      <div style="background:var(--surface-muted);padding:0.75rem;border-radius:10px;margin-block-end:0.9rem">
+        <strong>${esc(title)}</strong>
+        <div style="font-size:0.82rem;color:var(--text-muted)">
+          ${group ? `Joining group <strong>${esc(group.code)}</strong> (${group.slots_remaining} slot(s) left)` : `Starting a new group (${product.target_group_size} buyers, ${product.group_duration_hours}h timer)`}
+        </div>
+      </div>
+
+      ${needsRealPhone ? `
+        <div class="field" style="background:var(--accent-soft);padding:0.75rem;border-radius:10px;border:1px solid #f59e0b">
+          <label for="coPhone">Ethiopian Phone for telebirr / M-Pesa *</label>
+          <div class="flex-gap">
+            <input id="coPhone" name="real_phone" type="tel" required placeholder="+251911223344" style="flex:1" />
+            ${window.Telegram?.WebApp?.requestContact ? `<button type="button" class="btn btn-sm btn-outline" id="tgSharePhoneBtn">Share from Telegram</button>` : ''}
+          </div>
+          <span class="hint">Required for telebirr USSD push & delivery OTP notifications.</span>
+        </div>
+      ` : ''}
+
+      <div class="field">
+        <label for="coZone">Delivery Zone</label>
+        <select id="coZone" name="delivery_zone">
+          <option value="addis_ababa" ${state.zone === 'addis_ababa' ? 'selected' : ''}>Addis Ababa (+${fmtMoney(feeForZone('addis_ababa'))})</option>
+          <option value="sebeta_hawas" ${state.zone === 'sebeta_hawas' ? 'selected' : ''}>Sebeta Hawas (+${fmtMoney(feeForZone('sebeta_hawas'))})</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="coAddr">Delivery Address / Landmark *</label>
+        <input id="coAddr" name="delivery_address" type="text" required value="${esc(state.user.address || '')}" placeholder="e.g. Bole Medhanialem, near Edna Mall" />
+      </div>
+
+      ${!group ? `
+        <div class="field" style="background:var(--primary-soft);padding:0.65rem 0.75rem;border-radius:10px">
+          <div class="row-between">
+            <span style="font-size:0.79rem;font-weight:700;color:var(--primary)">📍 ${esc(t(state.lang, 'shareGpsHint'))}</span>
+            <button type="button" class="btn btn-sm btn-outline" id="coGpsBtn">${state.userLocation?.source === 'gps' ? `✅ ${esc(t(state.lang, 'gpsReady'))}` : esc(t(state.lang, 'useMyGps'))}</button>
+          </div>
+          <div id="coGpsNote" style="font-size:0.74rem;color:var(--text-muted);margin-top:0.25rem">
+            ${state.userLocation ? `Using: ${esc(state.userLocation.label)}` : 'Or inferred from your Delivery Address / Zone.'}
+          </div>
+        </div>
+      ` : `
+        <div class="escrow-note-bar" style="margin-block:0 0.85rem">
+          ${renderGroupLocationHtml(group)}
+          <div style="font-size:0.75rem;color:var(--text-muted);margin-top:0.15rem">${esc(t(state.lang, 'startedBy'))} ${esc(group.creator_name || 'Member')}</div>
+        </div>
+      `}
+
+      <fieldset style="padding:0.75rem">
+        <legend>ArifPay Payment Method</legend>
+        <div class="checkbox-grid">
+          ${methods.map((m, idx) => `
+            <label class="check-pill">
+              <input type="radio" name="payment_method" value="${esc(m.code)}" ${idx === 0 ? 'checked' : ''} style="accent-color:var(--primary)" />
+              ${esc(state.lang === 'am' ? (m.labelAm || m.label) : m.label)}
+            </label>
+          `).join('')}
+          <label class="check-pill">
+            <input type="radio" name="payment_method" value="HOSTED" style="accent-color:var(--primary)" />
+            ArifPay Hosted Checkout
+          </label>
+        </div>
+      </fieldset>
+
+      <div id="coSummary" style="font-size:0.9rem;margin-block-end:0.85rem"></div>
+      <p style="font-size:0.76rem;color:var(--text-muted);margin:0 0 0.85rem">
+        🔒 Slot locked for <strong>${cfg.slot_lock_minutes || 5} min</strong> while paying. Funds stay locked in escrow until Delivery OTP handover or auto-refund if group expires unfilled.
+      </p>
+      <button type="submit" class="btn btn-primary" id="coPayBtn" style="width:100%">Pay into Escrow</button>
+    </form>
+  `;
+
+  const syncTotal = () => {
+    const z = body.querySelector('#coZone').value;
+    const fee = feeForZone(z);
+    const total = Number(product.group_price) + fee;
+    body.querySelector('#coSummary').innerHTML = `
+      <div class="row-between"><span>Wholesale Item</span><strong>${fmtMoney(product.group_price)}</strong></div>
+      <div class="row-between"><span>Delivery Fee</span><strong>${fmtMoney(fee)}</strong></div>
+      <div class="row-between" style="border-top:1px solid var(--border);margin-top:0.3rem;padding-top:0.3rem;font-size:1.05rem">
+        <span>Total Escrow Deposit</span><strong style="color:var(--primary)">${fmtMoney(total)}</strong>
+      </div>
+    `;
+    body.querySelector('#coPayBtn').textContent = `Pay ${fmtMoney(total)} via ArifPay Escrow`;
+  };
+  body.querySelector('#coZone').addEventListener('change', syncTotal);
+  syncTotal();
+
+  body.querySelector('#tgSharePhoneBtn')?.addEventListener('click', () => {
+    window.Telegram?.WebApp?.requestContact?.((sent) => {
+      if (sent) toast('Phone shared in bot chat! Refresh or paste it above.');
+    });
+  });
+
+  body.querySelector('#coGpsBtn')?.addEventListener('click', () => {
+    const note = body.querySelector('#coGpsNote');
+    const btnGps = body.querySelector('#coGpsBtn');
+    if (!navigator.geolocation) {
+      note.textContent = 'GPS not available — your address/zone will be used.';
+      return;
+    }
+    note.textContent = 'Getting GPS location…';
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        saveUserLocation({
+          lat: Number(pos.coords.latitude.toFixed(6)),
+          lng: Number(pos.coords.longitude.toFixed(6)),
+          label: `GPS (${pos.coords.latitude.toFixed(3)}, ${pos.coords.longitude.toFixed(3)})`,
+          source: 'gps',
+        });
+        btnGps.textContent = `✅ ${t(state.lang, 'gpsReady')}`;
+        note.textContent = `Using: ${state.userLocation.label}`;
+      },
+      (err) => {
+        note.textContent = `GPS error (${err.message}) — address/zone will be used instead.`;
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  });
+
+  body.querySelector('#checkoutForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = body.querySelector('#coPayBtn');
+    btn.disabled = true;
+    try {
+      const f = e.target;
+      if (f.real_phone && f.real_phone.value.trim()) {
+        const pr = await api('/api/auth/profile', {
+          method: 'PUT',
+          body: { phone: f.real_phone.value.trim(), telebirr_phone: f.real_phone.value.trim() },
+        });
+        state.user = pr.user;
+      }
+      const checkoutBody = {
+        product_id: product.id || product.product_id,
+        group_id: group?.id || null,
+        delivery_zone: f.delivery_zone.value,
+        delivery_address: f.delivery_address.value,
+        payment_method: f.payment_method.value,
+        lang: state.lang,
+      };
+      if (!group && state.userLocation) {
+        checkoutBody.creator_lat = state.userLocation.lat;
+        checkoutBody.creator_lng = state.userLocation.lng;
+        checkoutBody.creator_location_name = f.delivery_address.value.trim() || state.userLocation.label;
+      }
+      const res = await api('/api/orders/checkout', {
+        method: 'POST',
+        body: checkoutBody,
+      });
+
+      if (res.mode === 'SIMULATOR') {
+        body.innerHTML = `
+          <div class="gateway-banner sim">🧪 <strong>Slot Reserved (${esc(res.group.code)})</strong> — Sandbox Simulator mode is enabled in Admin Settings.</div>
+          <p style="font-size:0.88rem">Order: <strong>${esc(res.order.order_number)}</strong><br>Total: <strong>${fmtMoney(res.order.total_amount)}</strong><br>Lock expires: <strong>${new Date(res.lock_expires_at).toLocaleTimeString()}</strong></p>
+          <button type="button" class="btn btn-primary" id="simConfirmBtn" style="width:100%">Simulate ArifPay SUCCESS Webhook → Hold in Escrow</button>
+        `;
+        body.querySelector('#simConfirmBtn').addEventListener('click', async () => {
+          const sr = await api(`/api/orders/${res.order.id}/simulate-payment`, { method: 'POST' });
+          toast(sr.group_filled ? 'Group FILLED! Your Delivery OTP is ready!' : 'Payment held in escrow!');
+          dlg.close();
+          state.view = 'orders';
+          renderApp();
+        });
+      } else {
+        body.innerHTML = `
+          <div class="gateway-banner ok">✅ ArifPay Checkout Initiated (${esc(res.arifpay_mode.toUpperCase())})</div>
+          <p style="font-size:0.88rem">
+            Order: <strong>${esc(res.order.order_number)}</strong><br>
+            Session ID: <span class="mono">${esc(res.session_id || '—')}</span><br>
+            Message: ${esc(res.gateway_message || 'Pending payment')}
+          </p>
+          <div class="flex-gap" style="flex-direction:column;align-items:stretch">
+            ${res.payment_url ? `<button type="button" class="btn btn-primary" id="openPayUrlBtn">Open ArifPay Checkout Page</button>` : ''}
+            <button type="button" class="btn btn-outline" id="verifyNowBtn">Check / Verify Payment Status Now</button>
+            ${res.simulator_available ? `<button type="button" class="btn btn-accent" id="simFallbackBtn">Simulate Webhook SUCCESS (Test Mode)</button>` : ''}
+          </div>
+        `;
+        body.querySelector('#openPayUrlBtn')?.addEventListener('click', () => {
+          if (window.Telegram?.WebApp?.openLink) {
+            window.Telegram.WebApp.openLink(res.payment_url);
+          } else {
+            window.open(res.payment_url, '_blank', 'noopener,noreferrer');
+          }
+        });
+        body.querySelector('#verifyNowBtn').addEventListener('click', async () => {
+          const vr = await api(`/api/orders/${res.order.id}/verify-payment`, { method: 'POST' });
+          toast(`Gateway status: ${vr.gateway_status} → Order: ${vr.order_status}`);
+          if (['ESCROW_HELD', 'CONFIRMED_FOR_DISPATCH'].includes(vr.order_status)) {
+            dlg.close();
+            state.view = 'orders';
+            renderApp();
+          }
+        });
+        body.querySelector('#simFallbackBtn')?.addEventListener('click', async () => {
+          const sr = await api(`/api/orders/${res.order.id}/simulate-payment`, { method: 'POST' });
+          toast(sr.group_filled ? 'Group FILLED! Delivery OTP ready!' : 'Escrow held (simulated).');
+          dlg.close();
+          state.view = 'orders';
+          renderApp();
+        });
+      }
+    } catch (err) {
+      toast(err.message, 'error');
+      btn.disabled = false;
+    }
+  });
+
+  showModal(dlg);
+}
+
+async function renderShop(root) {
+  if (!Array.isArray(state.categories) || state.categories.length === 0) {
+    const cr = await api('/api/categories');
+    state.categories = Array.isArray(cr?.categories) ? cr.categories : [];
+  }
+  const qs = new URLSearchParams();
+  if (state.category && state.category !== 'all') qs.set('category', state.category);
+  if (state.search.trim()) qs.set('q', state.search.trim());
+  if (state.userLocation) {
+    qs.set('lat', state.userLocation.lat);
+    qs.set('lng', state.userLocation.lng);
+  }
+  const pr = await api(`/api/products?${qs.toString()}`);
+  state.products = Array.isArray(pr?.products) ? pr.products : [];
+
+  root.innerHTML = `
+    <div class="hero">
+      <div>
+        <div class="hero-eyebrow">🛡️ ${esc(t(state.lang, 'heroEyebrow'))}</div>
+        <h1>${esc(t(state.lang, 'heroTitle'))}</h1>
+        <p>${esc(t(state.lang, 'heroDesc'))}</p>
+      </div>
+      <div class="hero-stats">
+        <div class="hero-stat"><strong>${esc(t(state.lang, 'statEscrow'))}</strong><span>${esc(t(state.lang, 'statEscrowSub'))}</span></div>
+        <div class="hero-stat"><strong>${esc(t(state.lang, 'statRefund'))}</strong><span>${esc(t(state.lang, 'statRefundSub'))}</span></div>
+        <div class="hero-stat"><strong>${esc(t(state.lang, 'statZones'))}</strong><span>${esc(t(state.lang, 'statZonesSub'))}</span></div>
+        <div class="hero-stat"><strong>${esc(t(state.lang, 'statArifpay'))}</strong><span>${esc(t(state.lang, 'statArifpaySub'))}</span></div>
+      </div>
+    </div>
+
+    <div class="filter-bar">
+      <search>
+        <form class="search-form" id="searchForm">
+          <input type="search" id="searchInput" value="${esc(state.search)}" placeholder="${esc(t(state.lang, 'searchPlaceholder'))}" aria-label="Search products" />
+          <button type="submit" class="btn btn-primary">${esc(t(state.lang, 'searchBtn'))}</button>
+        </form>
+      </search>
+      <div class="zone-pill-wrap">
+        <label for="zoneSelect" style="font-size:0.8rem;font-weight:700;color:var(--text-muted)">📍 ${esc(t(state.lang, 'zoneLabel'))}</label>
+        <select id="zoneSelect">
+          <option value="addis_ababa" ${state.zone === 'addis_ababa' ? 'selected' : ''}>${esc(t(state.lang, 'zoneAddis'))}</option>
+          <option value="sebeta_hawas" ${state.zone === 'sebeta_hawas' ? 'selected' : ''}>${esc(t(state.lang, 'zoneSebeta'))}</option>
+        </select>
+      </div>
+      <button type="button" class="btn btn-sm ${state.userLocation ? 'btn-primary' : 'btn-outline'}" id="shopNearMeBtn">
+        📍 ${state.userLocation ? esc(state.userLocation.label.split(',')[0]) : esc(t(state.lang, 'nearMeBtn'))}
+      </button>
+    </div>
+
+    <div class="category-pills" role="group" aria-label="Product categories">
+      <button type="button" class="cat-pill" data-cat="all" aria-pressed="${state.category === 'all'}">${esc(t(state.lang, 'allCategories'))}</button>
+      ${state.categories.map((c) => `
+        <button type="button" class="cat-pill" data-cat="${esc(c.slug)}" aria-pressed="${state.category === c.slug}">
+          ${esc(c.icon)} ${esc(state.lang === 'am' ? c.name_am : c.name_en)}
+        </button>
+      `).join('')}
+    </div>
+
+    ${state.products.length === 0 ? `<div class="card empty-state"><p>${esc(t(state.lang, 'noProducts'))}</p></div>` : `
+      <div class="product-grid">
+        ${state.products.map((p) => {
+          const title = state.lang === 'am' ? p.title_am : p.title_en;
+          const catName = state.lang === 'am' ? p.category_name_am : p.category_name_en;
+          return `
+            <article class="product-card">
+              <div class="product-media" data-detail="${p.id}">
+                ${p.image_path ? `<img src="${esc(p.image_path)}" alt="${esc(title)}" loading="lazy" />` : ''}
+                <span class="discount-badge">${esc(t(state.lang, 'save'))} ${p.discount_percent}%</span>
+                <span class="cat-tag">${esc(p.category_icon)} ${esc(catName)}</span>
+              </div>
+              <div class="product-body">
+                <button type="button" class="product-title-btn" data-detail="${p.id}">${esc(title)}</button>
+                <div class="product-meta">
+                  <span class="meta-chip">🏪 ${esc(p.vendor_name || '')}</span>
+                  ${p.expiry_date ? `<span class="meta-chip">📅 ${esc(t(state.lang, 'expiryLabel'))} ${esc(String(p.expiry_date).slice(0, 10))}</span>` : ''}
+                  ${p.warranty_months ? `<span class="meta-chip">🛠️ ${esc(t(state.lang, 'warrantyLabel'))} ${p.warranty_months} ${esc(t(state.lang, 'months'))}</span>` : ''}
+                </div>
+                <div class="price-row">
+                  <span class="price-group">${fmtMoney(p.group_price)}</span>
+                  <span class="price-regular">${fmtMoney(p.regular_price)}</span>
+                </div>
+
+                ${p.open_groups.length > 0 ? `
+                  <div class="open-groups">
+                    ${p.open_groups.slice(0, 2).map((g) => {
+                      const pct = Math.min(100, Math.round((Number(g.paid_count) / Number(g.target_size)) * 100));
+                      return `
+                        <div class="group-slot-row">
+                          <div class="group-progress-wrap">
+                            <div class="group-progress-label">
+                              <span>${g.slots_remaining} ${esc(t(state.lang, 'slotsLeft'))}${g.active_locked_count ? ` (${g.active_locked_count} ${esc(t(state.lang, 'lockedSlots'))})` : ''}</span>
+                              <span class="countdown" data-expires="${esc(g.expires_at)}">${fmtCountdown(g.expires_at)}</span>
+                            </div>
+                            <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+                            ${renderGroupLocationHtml(g)}
+                          </div>
+                          <button type="button" class="btn btn-sm btn-accent" data-join="${p.id}:${g.id}" ${g.slots_remaining <= 0 ? 'disabled' : ''}>${esc(t(state.lang, 'joinGroup'))}</button>
+                        </div>
+                      `;
+                    }).join('')}
+                  </div>
+                ` : ''}
+
+                <div class="card-actions">
+                  <button type="button" class="btn btn-primary" data-start="${p.id}">${esc(t(state.lang, 'startGroup'))}</button>
+                  <button type="button" class="btn btn-outline" data-share="${p.id}" aria-label="Share">${esc(t(state.lang, 'shareBtn'))}</button>
+                </div>
+              </div>
+            </article>
+          `;
+        }).join('')}
+      </div>
+    `}
+  `;
+
+  root.querySelector('#searchForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    state.search = root.querySelector('#searchInput').value;
+    renderShop(root);
+  });
+  root.querySelector('#zoneSelect').addEventListener('change', (e) => {
+    state.zone = e.target.value;
+    localStorage.setItem('hgb_zone', state.zone);
+    haptic('light');
+  });
+  root.querySelector('#shopNearMeBtn')?.addEventListener('click', openLocationPickerDialog);
+  root.querySelectorAll('[data-cat]').forEach((b) => b.addEventListener('click', () => {
+    haptic('light');
+    state.category = b.dataset.cat;
+    renderShop(root);
+  }));
+  root.querySelectorAll('[data-detail]').forEach((el) => el.addEventListener('click', () => {
+    openProductDetail(el.dataset.detail);
+  }));
+  root.querySelectorAll('[data-start]').forEach((b) => b.addEventListener('click', () => {
+    const prod = state.products.find((p) => String(p.id) === b.dataset.start);
+    if (prod) openCheckoutDialog(prod, null);
+  }));
+  root.querySelectorAll('[data-join]').forEach((b) => b.addEventListener('click', () => {
+    const [pid, gid] = b.dataset.join.split(':');
+    const prod = state.products.find((p) => String(p.id) === pid);
+    const grp = prod?.open_groups.find((g) => String(g.id) === gid);
+    if (prod && grp) openCheckoutDialog(prod, grp);
+  }));
+  root.querySelectorAll('[data-share]').forEach((b) => b.addEventListener('click', () => {
+    const prod = state.products.find((p) => String(p.id) === b.dataset.share);
+    if (prod) openShareDialog(prod, prod.open_groups[0]?.code || null);
+  }));
+}
+
+async function renderGroups(root) {
+  const qs = new URLSearchParams();
+  if (state.userLocation) {
+    qs.set('lat', state.userLocation.lat);
+    qs.set('lng', state.userLocation.lng);
+    qs.set('sort', state.groupSort || 'nearest');
+  }
+  const { groups } = await api(`/api/groups${qs.toString() ? `?${qs.toString()}` : ''}`);
+  root.innerHTML = `
+    <div class="row-between" style="margin-block-end:0.65rem">
+      <div>
+        <h2 style="margin:0">🔥 ${esc(t(state.lang, 'groupsTitle'))}</h2>
+        <p style="margin:0.15rem 0 0;font-size:0.85rem;color:var(--text-muted)">${esc(t(state.lang, 'groupsSub'))}</p>
+      </div>
+    </div>
+    <div class="loc-bar">
+      <span>
+        📍 ${state.userLocation
+          ? `<strong>${esc(state.userLocation.label)}</strong>`
+          : esc(state.lang === 'am' ? 'ርቀቱን ለማየት ቦታዎን ይምረጡ' : 'Set your location to see distance from each group creator')}
+      </span>
+      <div class="flex-gap">
+        ${state.userLocation ? `
+          <button type="button" class="btn btn-sm ${state.groupSort === 'nearest' ? 'btn-primary' : 'btn-outline'}" data-gsort="nearest">${esc(t(state.lang, 'sortNearest'))}</button>
+          <button type="button" class="btn btn-sm ${state.groupSort !== 'nearest' ? 'btn-primary' : 'btn-outline'}" data-gsort="ending">${esc(t(state.lang, 'sortAlmostFull'))}</button>
+        ` : ''}
+        <button type="button" class="btn btn-sm btn-accent" id="grpNearMeBtn">${state.userLocation ? esc(t(state.lang, 'setLocation')) : `📡 ${esc(t(state.lang, 'nearMeBtn'))}`}</button>
+      </div>
+    </div>
+    ${groups.length === 0 ? `<div class="card empty-state"><p>${esc(t(state.lang, 'noGroups'))}</p></div>` : `
+      <div class="groups-grid">
+        ${groups.map((g) => {
+          const title = state.lang === 'am' ? g.title_am : g.title_en;
+          const pct = Math.min(100, Math.round((Number(g.paid_count) / Number(g.target_size)) * 100));
+          const urgent = g.slots_remaining === 1;
+          return `
+            <article class="live-group-card ${urgent ? 'urgent' : ''}">
+              <div class="live-group-top">
+                ${g.image_path ? `<img src="${esc(g.image_path)}" alt="${esc(title)}" class="live-group-thumb" loading="lazy" />` : ''}
+                <div style="min-width:0;flex:1">
+                  <div class="flex-gap" style="margin-bottom:0.2rem">
+                    <span class="mono" style="font-weight:800">${esc(g.code)}</span>
+                    ${urgent ? `<span class="badge badge-warn">🔥 ${esc(t(state.lang, 'almostFull'))}</span>` : ''}
+                  </div>
+                  <div style="font-weight:700;font-size:0.94rem;line-height:1.25">${esc(title)}</div>
+                  <div class="price-row" style="margin-top:0.2rem">
+                    <span class="price-group" style="font-size:1.05rem">${fmtMoney(g.group_price)}</span>
+                    <span class="price-regular" style="font-size:0.8rem">${fmtMoney(g.regular_price)}</span>
+                  </div>
+                </div>
+              </div>
+              <div style="background:var(--surface-muted);border-radius:8px;padding:0.45rem 0.6rem">
+                <div style="font-size:0.75rem;font-weight:700;color:var(--text)">${esc(t(state.lang, 'startedBy'))} ${esc(g.creator_name || 'Member')}</div>
+                ${renderGroupLocationHtml(g)}
+              </div>
+              <div>
+                <div class="group-progress-label">
+                  <span><strong>${g.paid_count}/${g.target_size}</strong> · ${g.slots_remaining} ${esc(t(state.lang, 'slotsLeft'))}</span>
+                  <span class="countdown" data-expires="${esc(g.expires_at)}">${fmtCountdown(g.expires_at)}</span>
+                </div>
+                <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+              </div>
+              <div class="card-actions">
+                <button type="button" class="btn btn-primary" data-grp-join="${esc(g.code)}" ${g.slots_remaining <= 0 ? 'disabled' : ''}>${esc(t(state.lang, 'joinGroup'))}</button>
+                <button type="button" class="btn btn-outline" data-grp-share="${esc(g.code)}">${esc(t(state.lang, 'shareBtn'))}</button>
+              </div>
+            </article>
+          `;
+        }).join('')}
+      </div>
+    `}
+  `;
+
+  root.querySelector('#grpNearMeBtn')?.addEventListener('click', openLocationPickerDialog);
+  root.querySelectorAll('[data-gsort]').forEach((b) => b.addEventListener('click', () => {
+    state.groupSort = b.dataset.gsort;
+    renderGroups(root);
+  }));
+  root.querySelectorAll('[data-grp-join]').forEach((b) => b.addEventListener('click', () => {
+    const g = groups.find((x) => x.code === b.dataset.grpJoin);
+    if (g) openCheckoutDialog({ ...g, id: g.product_id }, g);
+  }));
+  root.querySelectorAll('[data-grp-share]').forEach((b) => b.addEventListener('click', () => {
+    const g = groups.find((x) => x.code === b.dataset.grpShare);
+    if (g) openShareDialog(g, g.code);
+  }));
+}
+
+async function renderOrders(root) {
+  if (!state.user) {
+    root.innerHTML = `<div class="card empty-state">
+      <h2>${esc(t(state.lang, 'myOrdersTitle'))}</h2>
+      <p>Sign in to view your escrow status, Delivery Confirmation OTP, payment receipts, and auto-refunds.</p>
+      <button type="button" class="btn btn-primary" id="ordSignIn">Sign In</button>
+    </div>`;
+    root.querySelector('#ordSignIn').addEventListener('click', () => openAuthDialog('login'));
+    return;
+  }
+
+  const { orders } = await api('/api/orders/my');
+  root.innerHTML = `
+    <div class="row-between" style="margin-block-end:0.85rem">
+      <h2 style="margin:0">${esc(t(state.lang, 'myOrdersTitle'))}</h2>
+    </div>
+    ${orders.length === 0 ? `<div class="card empty-state"><p>${esc(t(state.lang, 'noOrders'))}</p></div>` : orders.map((o) => `
+      <div class="order-card">
+        <div class="row-between">
+          <div>
+            <strong>${esc(state.lang === 'am' ? o.title_am : o.title_en)}</strong>
+            <div class="mono" style="color:var(--text-muted)">${esc(o.order_number)} · Group ${esc(o.group_code)} (${o.paid_count}/${o.target_size})</div>
+          </div>
+          <div class="flex-gap">
+            <span class="badge ${['SETTLED'].includes(o.status) ? 'badge-ok' : ['DISPUTED', 'REFUND_FAILED', 'CANCELLED'].includes(o.status) ? 'badge-danger' : ['REFUNDED'].includes(o.status) ? 'badge-muted' : 'badge-info'}">${esc(o.status)}</span>
+            ${o.payment_simulated ? '<span class="badge badge-warn">SIMULATED</span>' : ''}
+          </div>
+        </div>
+        <div class="flex-gap" style="font-size:0.85rem;color:var(--text-muted)">
+          <span>Total: <strong style="color:var(--text)">${fmtMoney(o.total_amount)}</strong></span>
+          <span>Zone: ${esc(o.delivery_zone)}</span>
+          <span>Method: ${esc(o.arifpay_payment_method || '—')}</span>
+          ${o.arifpay_transaction_id ? `<span class="mono">Receipt: ${esc(o.arifpay_transaction_id)}</span>` : ''}
+        </div>
+        ${o.delivery_otp ? `
+          <div class="otp-box">
+            <div>
+              <div style="font-size:0.78rem;font-weight:700;color:var(--primary)">${esc(t(state.lang, 'otpTitle'))}</div>
+              <div style="font-size:0.72rem;color:var(--text-muted)">${esc(t(state.lang, 'otpNote'))}</div>
+            </div>
+            <div class="otp-digits">${esc(o.delivery_otp)}</div>
+          </div>
+        ` : ''}
+        <div class="flex-gap">
+          ${o.status === 'PENDING_PAYMENT' ? `<button type="button" class="btn btn-sm btn-primary" data-ver="${o.id}">${esc(t(state.lang, 'verifyPayment'))}</button>` : ''}
+          ${o.status === 'PENDING_PAYMENT' && state.publicConfig?.simulator_enabled ? `<button type="button" class="btn btn-sm btn-accent" data-sim="${o.id}">${esc(t(state.lang, 'simulatePay'))}</button>` : ''}
+          ${['CONFIRMED_FOR_DISPATCH', 'PICKED_UP', 'OUT_FOR_DELIVERY', 'FAILED_ATTEMPT', 'RETURN_HOLD'].includes(o.status) ? `<button type="button" class="btn btn-sm btn-danger" data-disp="${o.id}">${esc(t(state.lang, 'reportIssue'))}</button>` : ''}
+          <button type="button" class="btn btn-sm btn-outline" data-rcpt="${o.id}">${esc(t(state.lang, 'receiptBtn'))}</button>
+        </div>
+      </div>
+    `).join('')}
+  `;
+
+  root.querySelectorAll('[data-ver]').forEach((b) => b.addEventListener('click', async () => {
+    try {
+      const r = await api(`/api/orders/${b.dataset.ver}/verify-payment`, { method: 'POST' });
+      toast(`Gateway: ${r.gateway_status} → Order: ${r.order_status}`);
+      renderOrders(root);
+    } catch (err) { toast(err.message, 'error'); }
+  }));
+
+  root.querySelectorAll('[data-sim]').forEach((b) => b.addEventListener('click', async () => {
+    try {
+      const r = await api(`/api/orders/${b.dataset.sim}/simulate-payment`, { method: 'POST' });
+      toast(r.group_filled ? 'Group FILLED! Delivery OTP generated!' : 'Simulated payment held in escrow.');
+      renderOrders(root);
+    } catch (err) { toast(err.message, 'error'); }
+  }));
+
+  root.querySelectorAll('[data-disp]').forEach((b) => b.addEventListener('click', () => {
+    openGenericDialog('Report Issue / Freeze Escrow', `
+      <form id="dispForm">
+        <p style="font-size:0.86rem;color:var(--text-muted)">Opening a dispute freezes your escrow funds until Admin review. Do NOT give your Delivery OTP.</p>
+        <div class="field"><label for="dispReason">Describe the issue *</label><textarea id="dispReason" required minlength="5" placeholder="e.g. Packaging damaged or item expired"></textarea></div>
+        <button type="submit" class="btn btn-danger" style="width:100%">Submit Dispute & Freeze Escrow</button>
+      </form>
+    `);
+    document.querySelector('#dispForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        await api(`/api/orders/${b.dataset.disp}/dispute`, { method: 'POST', body: { reason: document.querySelector('#dispReason').value } });
+        document.querySelector('#genericDialog').close();
+        toast('Escrow frozen pending Admin dispute review.');
+        renderOrders(root);
+      } catch (err) { toast(err.message, 'error'); }
+    });
+  }));
+
+  root.querySelectorAll('[data-rcpt]').forEach((b) => b.addEventListener('click', async () => {
+    const { order } = await api(`/api/orders/${b.dataset.rcpt}`);
+    openGenericDialog(`Payment Receipt — ${order.order_number}`, `
+      <div class="row-between"><span>Status</span><strong>${esc(order.status)}</strong></div>
+      <div class="row-between"><span>Product</span><strong>${esc(order.title_en)}</strong></div>
+      <div class="row-between"><span>Group Code</span><span class="mono">${esc(order.group_code)}</span></div>
+      <div class="row-between"><span>Item Wholesale</span><span>${fmtMoney(order.items_subtotal)}</span></div>
+      <div class="row-between"><span>Delivery (${esc(order.delivery_zone)})</span><span>${fmtMoney(order.delivery_fee)}</span></div>
+      <div class="row-between" style="border-top:1px solid var(--border);margin-top:0.4rem;padding-top:0.4rem"><strong>Total Paid</strong><strong>${fmtMoney(order.total_amount)}</strong></div>
+      <hr style="border:none;border-top:1px dashed var(--border);margin:0.8rem 0" />
+      <div class="mono" style="font-size:0.76rem;color:var(--text-muted)">
+        ArifPay Nonce: ${esc(order.arifpay_nonce || '—')}<br>
+        Session ID: ${esc(order.arifpay_session_id || '—')}<br>
+        Transaction ID: ${esc(order.arifpay_transaction_id || '—')}<br>
+        Simulated: ${order.payment_simulated ? 'YES' : 'NO'}
+      </div>
+    `);
+  }));
+}
+
+async function renderProfile(root) {
+  if (!state.user) {
+    root.innerHTML = `<div class="card empty-state">
+      <h2>${esc(t(state.lang, 'profileTitle'))}</h2>
+      <p>Sign in with your phone number or open inside Telegram (@${esc(state.publicConfig?.telegram_bot_username || 'HabeshaGroupBuyBot')}) for automatic 1-tap login.</p>
+      <div class="flex-gap" style="justify-content:center">
+        <button type="button" class="btn btn-primary" id="profSignIn">Sign In</button>
+        ${state.publicConfig?.telegram_bot_username ? `<a class="btn btn-outline" target="_blank" rel="noopener noreferrer" href="https://t.me/${esc(state.publicConfig.telegram_bot_username)}">Open in Telegram</a>` : ''}
+      </div>
+    </div>`;
+    root.querySelector('#profSignIn').addEventListener('click', () => openAuthDialog('login'));
+    return;
+  }
+
+  const notifRes = await api('/api/notifications').catch(() => ({ notifications: [] }));
+  const u = state.user;
+  const initials = (u.full_name || 'U').slice(0, 1).toUpperCase();
+  const isPlaceholderPhone = /^\+251000/.test(u.phone || '');
+
+  root.innerHTML = `
+    <div class="profile-hero">
+      <div class="profile-avatar">${esc(initials)}</div>
+      <div style="flex:1;min-width:0">
+        <div style="font-size:1.15rem;font-weight:800">${esc(u.full_name)}</div>
+        <div style="font-size:0.84rem;opacity:0.88">${esc(u.role.toUpperCase())}${u.telegram_username ? ` · @${esc(u.telegram_username)}` : ''} · ${esc(u.phone)}</div>
+      </div>
+      <button type="button" class="btn btn-sm btn-outline" id="profSignOut" style="background:rgba(255,255,255,0.16);color:#fff;border-color:rgba(255,255,255,0.35)">${esc(t(state.lang, 'signOut'))}</button>
+    </div>
+
+    <div class="card">
+      <div class="card-header"><h3>Account & Delivery Settings</h3></div>
+      <form id="profileForm">
+        <div class="form-grid">
+          <div class="field">
+            <label for="pfName">Full Name</label>
+            <input id="pfName" name="full_name" type="text" value="${esc(u.full_name)}" required />
+          </div>
+          <div class="field">
+            <label for="pfPhone">Ethiopian Phone (telebirr / M-Pesa)</label>
+            <div class="flex-gap">
+              <input id="pfPhone" name="phone" type="tel" value="${isPlaceholderPhone ? '' : esc(u.phone)}" placeholder="+251911223344" style="flex:1" />
+              ${window.Telegram?.WebApp?.requestContact ? `<button type="button" class="btn btn-sm btn-outline" id="pfTgPhone">Share</button>` : ''}
+            </div>
+            ${isPlaceholderPhone ? `<span class="hint" style="color:var(--accent-hover)">Add your real phone number so telebirr/M-Pesa checkout works.</span>` : ''}
+          </div>
+          <div class="field">
+            <label for="pfZone">Default Delivery Zone</label>
+            <select id="pfZone" name="zone">
+              <option value="addis_ababa" ${u.zone === 'addis_ababa' ? 'selected' : ''}>Addis Ababa</option>
+              <option value="sebeta_hawas" ${u.zone === 'sebeta_hawas' ? 'selected' : ''}>Sebeta Hawas</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="pfLang">Language / ቋንቋ</label>
+            <select id="pfLang" name="language">
+              <option value="am" ${state.lang === 'am' ? 'selected' : ''}>አማርኛ (Amharic)</option>
+              <option value="en" ${state.lang === 'en' ? 'selected' : ''}>English</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="pfAddr">Saved Delivery Address / Landmark</label>
+          <input id="pfAddr" name="address" type="text" value="${esc(u.address || '')}" placeholder="e.g. Kazanchis, near Total" />
+        </div>
+        <button type="submit" class="btn btn-primary">${esc(t(state.lang, 'saveProfile'))}</button>
+      </form>
+    </div>
+
+    <div class="card">
+      <div class="card-header"><h3>🔔 ${esc(t(state.lang, 'notifTitle'))} (${notifRes.notifications.length})</h3></div>
+      ${notifRes.notifications.length === 0 ? `<div class="empty-state" style="padding:1rem">${esc(t(state.lang, 'noNotifs'))}</div>` : notifRes.notifications.map((n) => `
+        <div class="notif-item">
+          <div class="row-between">
+            <span class="notif-title">${esc(n.title)}</span>
+            <span class="badge badge-muted">${esc(n.channel)}</span>
+          </div>
+          <div class="notif-msg">${esc(n.message)}</div>
+        </div>
+      `).join('')}
+    </div>
+  `;
+
+  root.querySelector('#profSignOut').addEventListener('click', () => {
+    setToken('');
+    state.user = null;
+    toast(state.lang === 'am' ? 'ወጥተዋል።' : 'Signed out.');
+    renderApp();
+  });
+
+  root.querySelector('#pfTgPhone')?.addEventListener('click', () => {
+    window.Telegram?.WebApp?.requestContact?.((sent) => {
+      if (sent) toast('Shared phone in Telegram chat! Re-open in a moment.');
+    });
+  });
+
+  root.querySelector('#profileForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      const payload = {
+        full_name: f.full_name.value.trim(),
+        zone: f.zone.value,
+        language: f.language.value,
+        address: f.address.value.trim(),
+      };
+      if (f.phone.value.trim()) {
+        payload.phone = f.phone.value.trim();
+        payload.telebirr_phone = f.phone.value.trim();
+      }
+      const res = await api('/api/auth/profile', { method: 'PUT', body: payload });
+      state.user = res.user;
+      state.zone = res.user.zone;
+      state.lang = res.user.language;
+      localStorage.setItem('hgb_zone', state.zone);
+      localStorage.setItem('hgb_lang', state.lang);
+      toast('Profile updated!');
+      renderApp();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+}
+
+async function renderApp() {
+  updateChromeText();
+  const root = document.querySelector('#viewRoot');
+  const helpers = { toast, openGenericDialog, openAuthDialog, refreshPublicConfig };
+  try {
+    if (state.view === 'shop') await renderShop(root);
+    else if (state.view === 'groups') await renderGroups(root);
+    else if (state.view === 'orders') await renderOrders(root);
+    else if (state.view === 'profile') await renderProfile(root);
+    else if (state.view === 'vendor') await renderVendorPanel(root, state, helpers);
+    else if (state.view === 'admin') await renderAdminPanel(root, state, helpers);
+  } catch (err) {
+    root.innerHTML = `<div class="card empty-state"><p style="color:var(--danger)">${esc(err.message)}</p></div>`;
+  }
+}
+
+// Live ticking countdowns every second
+setInterval(() => {
+  document.querySelectorAll('.countdown[data-expires]').forEach((el) => {
+    el.textContent = fmtCountdown(el.dataset.expires);
+  });
+}, 1000);
+
+// Navigation wiring
+document.querySelectorAll('[data-view]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    haptic('light');
+    state.view = btn.dataset.view;
+    renderApp();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+});
+
+document.querySelector('#brandHomeBtn').addEventListener('click', () => {
+  haptic('light');
+  state.view = 'shop';
+  renderApp();
+});
+
+document.querySelectorAll('.lang-toggle button').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    haptic('light');
+    state.lang = btn.dataset.lang;
+    localStorage.setItem('hgb_lang', state.lang);
+    renderApp();
+  });
+});
+
+async function bootstrap() {
+  try {
+    // Full Telegram Mini-App initialization (theme, haptics, BackButton, initData auth)
+    const tg = window.Telegram?.WebApp;
+    if (tg) {
+      tg.ready();
+      tg.expand();
+      if (tg.initData && tg.initData.length > 0) {
+        state.isTgMiniApp = true;
+      }
+      const tp = tg.themeParams || {};
+      if (tp.bg_color) document.documentElement.style.setProperty('--bg', tp.bg_color);
+      if (tp.secondary_bg_color) document.documentElement.style.setProperty('--surface', tp.secondary_bg_color);
+      if (tp.text_color) document.documentElement.style.setProperty('--text', tp.text_color);
+      if (tp.hint_color) document.documentElement.style.setProperty('--text-muted', tp.hint_color);
+      if (tg.BackButton) {
+        tg.BackButton.onClick(() => {
+          const openDlg = document.querySelector('dialog[open]');
+          if (openDlg) openDlg.close();
+          else if (state.view !== 'shop') {
+            state.view = 'shop';
+            renderApp();
+          }
+        });
+      }
+      if (tg.initData && !getToken()) {
+        try {
+          const r = await api('/api/auth/telegram', { method: 'POST', body: { initData: tg.initData } });
+          setToken(r.token);
+          state.user = r.user;
+        } catch (_) {}
+      }
+    }
+
+    await refreshPublicConfig();
+
+    if (getToken()) {
+      try {
+        const me = await api('/api/auth/me');
+        state.user = me.user;
+      } catch {
+        setToken('');
+      }
+    }
+
+    const params = new URLSearchParams(location.search);
+    const startParam = tg?.initDataUnsafe?.start_param || '';
+    if (params.get('payment') === 'success') {
+      toast('Returned from ArifPay checkout! Click Verify Payment to confirm escrow.');
+      state.view = 'orders';
+    } else if (['orders', 'groups', 'profile', 'vendor', 'admin'].includes(params.get('view'))) {
+      state.view = params.get('view');
+    }
+
+    await renderApp();
+
+    // Handle deep links: ?group=CODE, ?product=ID, or Telegram start_param (group_CODE / prod_ID)
+    const groupCode = params.get('group') || (startParam.startsWith('group_') ? startParam.slice(6) : '');
+    const productId = params.get('product') || (startParam.startsWith('prod_') ? startParam.slice(5) : '');
+    if (groupCode) {
+      try {
+        const locQs = locationQueryString();
+        const { group } = await api(`/api/groups/${encodeURIComponent(groupCode)}${locQs ? `?${locQs}` : ''}`);
+        const { product } = await api(`/api/products/${group.product_id}${locQs ? `?${locQs}` : ''}`);
+        if (product && group.status === 'OPEN') {
+          if (state.user) openCheckoutDialog(product, group);
+          else await openProductDetail(group.product_id);
+        }
+      } catch (_) {}
+    } else if (productId) {
+      try {
+        await openProductDetail(productId);
+      } catch (_) {}
+    }
+    return;
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+  await renderApp();
+}
+
+bootstrap();
