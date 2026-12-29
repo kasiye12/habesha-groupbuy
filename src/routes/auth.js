@@ -1,6 +1,6 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
-const rateLimit = require('express-rate-limit');
+const { rateLimit } = require('express-rate-limit');
 const { pool } = require('../db/pool');
 const { sha256, generateNumericOtp } = require('../config/crypto');
 const { signToken, authenticate, validateTelegramInitData } = require('../middleware/auth');
@@ -15,7 +15,17 @@ const router = express.Router();
 const otpLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 20,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
   message: { error: 'Too many OTP requests. Please wait a few minutes.' },
+});
+
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: 'Too many authentication attempts. Please try again shortly.' },
 });
 
 router.get('/config/public', async (_req, res) => {
@@ -38,7 +48,7 @@ router.get('/config/public', async (_req, res) => {
   }
 });
 
-router.post('/auth/register', async (req, res) => {
+router.post('/auth/register', authLimiter, async (req, res) => {
   try {
     const { full_name, phone, email, password, role, zone, address, business_name, language } = req.body || {};
     if (!full_name || !phone || !password) {
@@ -118,7 +128,7 @@ router.post('/auth/register', async (req, res) => {
   }
 });
 
-router.post('/auth/login', async (req, res) => {
+router.post('/auth/login', authLimiter, async (req, res) => {
   try {
     const { identifier, phone, email, password } = req.body || {};
     const loginId = String(identifier || phone || email || '').trim();

@@ -1,6 +1,6 @@
 const express = require('express');
 const crypto = require('crypto');
-const rateLimit = require('express-rate-limit');
+const { rateLimit } = require('express-rate-limit');
 const { pool } = require('../db/pool');
 const { authenticate } = require('../middleware/auth');
 const { getRuntimeSettings } = require('../services/settingsService');
@@ -18,6 +18,8 @@ const router = express.Router();
 const checkoutLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 20,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
   message: { error: 'Too many checkout requests. Please wait a moment.' },
 });
 
@@ -27,6 +29,14 @@ const checkoutLimiter = rateLimit({
  */
 router.post('/orders/checkout', authenticate, checkoutLimiter, async (req, res) => {
   try {
+    // Enforce RBAC: only customer accounts may start or join group buys
+    if (req.user.role !== 'customer') {
+      return res.status(403).json({
+        error: `Only customer accounts can start or join group buys (you are signed in as "${req.user.role}"). Please sign in with a customer account.`,
+        code: 'ROLE_NOT_CUSTOMER',
+      });
+    }
+
     const {
       product_id,
       group_id,
@@ -161,7 +171,11 @@ router.post('/orders/checkout', authenticate, checkoutLimiter, async (req, res) 
       });
     }
   } catch (err) {
-    res.status(err.statusCode || 500).json({ error: err.message, code: err.code });
+    res.status(err.statusCode || 500).json({
+      error: err.message,
+      code: err.code,
+      existing_order_id: err.existingOrderId || null,
+    });
   }
 });
 
@@ -293,6 +307,8 @@ router.get('/orders/my', authenticate, async (req, res) => {
     const [rows] = await pool.query(
       `SELECT o.*, p.title_en, p.title_am, p.image_path, p.warranty_months, p.expiry_date,
               g.code AS group_code, g.status AS group_status, g.target_size, g.paid_count, g.expires_at AS group_expires_at,
+              (SELECT COUNT(*) FROM slot_reservations sr
+               WHERE sr.group_id = g.id AND sr.status = 'LOCKED' AND sr.expires_at > NOW()) AS group_locked_count,
               u.business_name AS vendor_name
        FROM orders o
        JOIN products p ON p.id = o.product_id

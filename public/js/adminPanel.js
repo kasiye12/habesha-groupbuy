@@ -1,4 +1,4 @@
-import { api, downloadFile } from './api.js';
+import { api, downloadFile } from './api.js?v=10';
 
 function esc(str) {
   return String(str ?? '')
@@ -54,6 +54,7 @@ export async function renderAdminPanel(root, state, helpers) {
         { id: 'reconciliation', label: 'Daily Reconciliation' },
         { id: 'ledger', label: 'Double-Entry Ledger' },
         { id: 'audit', label: 'Audit Logs' },
+        { id: 'notifications', label: 'Broadcast Alerts' },
         { id: 'webhooks', label: 'ArifPay Webhooks' },
         { id: 'vendors', label: 'Vendors' },
       ];
@@ -88,6 +89,7 @@ export async function renderAdminPanel(root, state, helpers) {
     else if (tab === 'reconciliation') await renderReconciliation(target, helpers);
     else if (tab === 'ledger') await renderLedger(target);
     else if (tab === 'audit') await renderAuditLogs(target, helpers);
+    else if (tab === 'notifications') await renderNotificationsAdmin(target, helpers);
     else if (tab === 'webhooks') await renderWebhooks(target);
     else if (tab === 'vendors') await renderVendors(target, helpers);
   } catch (err) {
@@ -731,6 +733,117 @@ async function renderAuditLogs(target, helpers) {
   `;
   target.querySelector('#expAudCsv').addEventListener('click', () => downloadFile('/api/admin/audit-logs/export?format=csv', 'audit-logs.csv').catch((e) => toast(e.message, 'error')));
   target.querySelector('#expAudXlsx').addEventListener('click', () => downloadFile('/api/admin/audit-logs/export?format=xlsx', 'audit-logs.xlsx').catch((e) => toast(e.message, 'error')));
+}
+
+async function renderNotificationsAdmin(target, helpers) {
+  const { toast } = helpers;
+  const stats = await api('/api/admin/notifications/stats');
+  target.innerHTML = `
+    <div class="kpi-grid">
+      ${(stats.by_role || []).map((r) => `
+        <div class="kpi-card">
+          <div class="kpi-label">Role: ${esc(String(r.role).toUpperCase())}</div>
+          <div class="kpi-value">${r.total}</div>
+          <div class="kpi-sub">${r.unread || 0} unread in-app</div>
+        </div>
+      `).join('')}
+    </div>
+    <div class="card">
+      <div class="card-header"><h3>Send Role-Based Broadcast (In-App + Telegram + SMS)</h3></div>
+      <form id="broadcastForm">
+        <div class="form-grid">
+          <div class="field">
+            <label for="bcRole">Target Role *</label>
+            <select id="bcRole" name="target_role" required>
+              <option value="all">All Users (Everyone)</option>
+              <option value="customer">Customers Only</option>
+              <option value="vendor">Active Vendors Only</option>
+              <option value="rider">Riders Only</option>
+              <option value="admin">Admins Only</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="bcCat">Category</label>
+            <select id="bcCat" name="category">
+              <option value="SYSTEM">SYSTEM</option>
+              <option value="GROUP">GROUP</option>
+              <option value="ORDER">ORDER</option>
+              <option value="DELIVERY">DELIVERY</option>
+              <option value="PAYMENT">PAYMENT</option>
+              <option value="PAYOUT">PAYOUT</option>
+              <option value="APPROVAL">APPROVAL</option>
+              <option value="DISPUTE">DISPUTE</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="bcSev">Severity</label>
+            <select id="bcSev" name="severity">
+              <option value="info">Info</option>
+              <option value="success">Success</option>
+              <option value="warning">Warning</option>
+              <option value="urgent">Urgent</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="field"><label for="bcTitle">Title (English) *</label><input id="bcTitle" name="title" required placeholder="e.g. Weekend Wholesale Promo" /></div>
+          <div class="field"><label for="bcTitleAm">ርዕስ (Amharic)</label><input id="bcTitleAm" name="title_am" placeholder="ምሳሌ: የሳምንቱ የጅምላ ቅናሽ" /></div>
+        </div>
+        <div class="form-grid">
+          <div class="field"><label for="bcMsg">Message (English) *</label><textarea id="bcMsg" name="message" required placeholder="Announcement details…"></textarea></div>
+          <div class="field"><label for="bcMsgAm">መልዕክት (Amharic)</label><textarea id="bcMsgAm" name="message_am" placeholder="ዝርዝር መልዕክት…"></textarea></div>
+        </div>
+        <button type="submit" class="btn btn-primary" id="bcSendBtn">Send Role-Based Notification</button>
+      </form>
+    </div>
+    <div class="card">
+      <div class="card-header"><h3>Recent Notification Delivery Log (${stats.recent.length})</h3></div>
+      <div tabindex="0" role="region" aria-label="Notification delivery log" class="table-wrapper">
+        <table>
+          <thead><tr><th>Time</th><th>Recipient</th><th>Role</th><th>Channel</th><th>Category / Severity</th><th>Title</th><th>Status</th></tr></thead>
+          <tbody>
+            ${stats.recent.map((n) => `
+              <tr>
+                <th data-label="Time">${fmtDate(n.created_at)}</th>
+                <td data-label="Recipient">${esc(n.recipient_name || '—')}</td>
+                <td data-label="Role">${esc(n.target_role || '—')}</td>
+                <td data-label="Channel">${esc(n.channel)}</td>
+                <td data-label="Type">${esc(n.category)} · ${esc(n.severity)}</td>
+                <td data-label="Title">${esc(n.title)}</td>
+                <td data-label="Status">${statusBadge(n.status)}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+
+  target.querySelector('#broadcastForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const btn = target.querySelector('#bcSendBtn');
+    btn.disabled = true;
+    try {
+      const r = await api('/api/admin/notifications/broadcast', {
+        method: 'POST',
+        body: {
+          target_role: f.target_role.value,
+          category: f.category.value,
+          severity: f.severity.value,
+          title: f.title.value,
+          title_am: f.title_am.value,
+          message: f.message.value,
+          message_am: f.message_am.value,
+        },
+      });
+      toast(`Broadcast delivered to ${r.sent} ${r.target_role} user(s)!`);
+      renderNotificationsAdmin(target, helpers);
+    } catch (err) {
+      toast(err.message, 'error');
+      btn.disabled = false;
+    }
+  });
 }
 
 async function renderWebhooks(target) {

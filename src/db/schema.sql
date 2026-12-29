@@ -191,6 +191,7 @@ CREATE TABLE IF NOT EXISTS orders (
   INDEX idx_orders_buyer (buyer_id, created_at),
   INDEX idx_orders_vendor (vendor_id, status),
   INDEX idx_orders_group (group_id, status),
+  INDEX idx_orders_group_buyer (group_id, buyer_id, status),
   INDEX idx_orders_session (arifpay_session_id),
   INDEX idx_orders_status (status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -208,7 +209,8 @@ CREATE TABLE IF NOT EXISTS slot_reservations (
   CONSTRAINT fk_res_group FOREIGN KEY (group_id) REFERENCES group_buys(id),
   CONSTRAINT fk_res_user FOREIGN KEY (user_id) REFERENCES users(id),
   CONSTRAINT fk_res_order FOREIGN KEY (order_id) REFERENCES orders(id),
-  INDEX idx_res_group_status (group_id, status, expires_at)
+  INDEX idx_res_group_status (group_id, status, expires_at),
+  INDEX idx_res_group_user (group_id, user_id, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS payment_transactions (

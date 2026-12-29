@@ -105,6 +105,21 @@ async function initDatabase({ seed = true } = {}) {
       }
     }
 
+    // Idempotent composite index migration for duplicate-join enforcement queries
+    const extraIndexes = [
+      ['orders', 'idx_orders_group_buyer', 'CREATE INDEX idx_orders_group_buyer ON orders (group_id, buyer_id, status)'],
+      ['slot_reservations', 'idx_res_group_user', 'CREATE INDEX idx_res_group_user ON slot_reservations (group_id, user_id, status)'],
+    ];
+    for (const [tableName, indexName, createSql] of extraIndexes) {
+      const [idxExists] = await conn.query(
+        `SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = ?`,
+        [config.db.database, tableName, indexName]
+      );
+      if (idxExists.length === 0) {
+        await conn.query(createSql);
+      }
+    }
+
     // Install immutability triggers on double-entry ledger & audit logs
     const triggers = [
       {

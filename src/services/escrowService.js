@@ -77,6 +77,12 @@ async function reserveSlotAndCreateOrder({
       err.statusCode = 403;
       throw err;
     }
+    if (Number(product.vendor_id) === Number(userId)) {
+      const err = new Error('Vendors cannot purchase their own products.');
+      err.statusCode = 403;
+      err.code = 'CANNOT_BUY_OWN_PRODUCT';
+      throw err;
+    }
     if (product.stock_qty < 1) {
       const err = new Error('Product is out of stock.');
       err.statusCode = 409;
@@ -93,7 +99,7 @@ async function reserveSlotAndCreateOrder({
         throw err;
       }
 
-      // Clean expired locks BEFORE checking capacity
+      // Clean expired locks BEFORE checking duplicate membership or capacity
       await releaseExpiredLocksForGroup(conn, group.id);
       const [[refreshed]] = await conn.query('SELECT * FROM group_buys WHERE id = ? FOR UPDATE', [group.id]);
       group = refreshed;
@@ -101,6 +107,42 @@ async function reserveSlotAndCreateOrder({
       if (group.status !== 'OPEN' || new Date(group.expires_at).getTime() <= Date.now()) {
         const err = new Error('This group buy is no longer open.');
         err.statusCode = 409;
+        throw err;
+      }
+
+      // Prevent the same customer from rejoining the same group (paid or active pending slot)
+      const [existingOrders] = await conn.query(
+        `SELECT id, order_number, status FROM orders
+         WHERE group_id = ? AND buyer_id = ?
+           AND status NOT IN ('CANCELLED', 'REFUNDED')
+         LIMIT 1 FOR UPDATE`,
+        [group.id, userId]
+      );
+      if (existingOrders.length > 0) {
+        const ex = existingOrders[0];
+        const isPending = ex.status === 'PENDING_PAYMENT';
+        const err = new Error(
+          isPending
+            ? `You already have a pending reservation (${ex.order_number}) in this group. Complete or verify it in My Orders instead of rejoining.`
+            : `You have already joined this group (Order ${ex.order_number}). Each customer can only hold one slot per group.`
+        );
+        err.statusCode = 409;
+        err.code = isPending ? 'ALREADY_IN_GROUP_PENDING' : 'ALREADY_IN_GROUP';
+        err.existingOrderId = ex.id;
+        throw err;
+      }
+
+      const [existingRes] = await conn.query(
+        `SELECT id, order_id, status FROM slot_reservations
+         WHERE group_id = ? AND user_id = ? AND status IN ('LOCKED', 'PAID')
+         LIMIT 1 FOR UPDATE`,
+        [group.id, userId]
+      );
+      if (existingRes.length > 0) {
+        const err = new Error('You already hold a slot in this group and cannot rejoin it.');
+        err.statusCode = 409;
+        err.code = 'ALREADY_IN_GROUP';
+        err.existingOrderId = existingRes[0].order_id;
         throw err;
       }
 

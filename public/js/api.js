@@ -31,6 +31,7 @@ export async function api(path, { method = 'GET', body = null, isFormData = fals
   if (!res.ok) {
     const err = new Error((isJson && data && data.error) || `Request failed (${res.status})`);
     err.status = res.status;
+    err.code = (isJson && data && data.code) || null;
     err.data = data;
     throw err;
   }

@@ -1,4 +1,4 @@
-import { api } from './api.js';
+import { api } from './api.js?v=10';
 
 function esc(str) {
   return String(str ?? '')

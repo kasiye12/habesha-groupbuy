@@ -25,7 +25,10 @@ const ZONE_DEFAULTS = {
 function isValidCoord(lat, lng) {
   const la = Number(lat);
   const lo = Number(lng);
-  return Number.isFinite(la) && Number.isFinite(lo) && la >= -90 && la <= 90 && lo >= -180 && lo <= 180;
+  if (!Number.isFinite(la) || !Number.isFinite(lo)) return false;
+  if (la < -90 || la > 90 || lo < -180 || lo > 180) return false;
+  if (Math.abs(la) < 0.001 && Math.abs(lo) < 0.001) return false;
+  return true;
 }
 
 function toRad(deg) {

@@ -288,11 +288,25 @@ async function testConnection() {
   }
 
   try {
-    const res = await arifpayRequest('/api/verify/transaction?uuid=PROBE-CONNECTION-TEST', {
+    // Use a protected checkout session route that strictly validates x-arifpay-key
+    // (note: /api/verify/transaction may return HTTP 200 [] even when the key is invalid).
+    const res = await arifpayRequest('/api/checkout/session/PROBE-CONNECTION-TEST', {
       method: 'GET',
       settingsOverride: settings,
     });
-    const isAuthError = res.httpStatus === 401 || res.httpStatus === 403;
+    const msgLower = String(res.msg || '').toLowerCase();
+    const isKeyNotFound = res.httpStatus === 404 && msgLower.includes('api key');
+    const isAuthError = res.httpStatus === 401 || res.httpStatus === 403 || isKeyNotFound;
+    let message;
+    if (isKeyNotFound) {
+      message = `Gateway reached (${res.httpStatus}), but your ArifPay API key was NOT found. Generate a fresh key from the ArifPay dashboard, paste it above, and save (or enable Sandbox Webhook Simulator for local testing).`;
+    } else if (res.httpStatus === 401) {
+      message = `Gateway reached (401), but your API key is expired or unauthorized: ${res.msg}`;
+    } else if (res.httpStatus === 403) {
+      message = `Gateway reached (403 Forbidden). Note: ArifPay production (gateway.arifpay.net) requires IP whitelisting.`;
+    } else {
+      message = `Connected & authenticated with ArifPay (${res.httpStatus}, ${res.latencyMs}ms). Gateway responded: ${res.msg || 'OK'}`;
+    }
     return {
       configured: true,
       reachable: true,
@@ -303,9 +317,7 @@ async function testConnection() {
       latencyMs: res.latencyMs,
       gatewayMsg: res.msg,
       rawResponse: res.envelope,
-      message: isAuthError
-        ? `Gateway reached (${res.httpStatus}), but API key was rejected: ${res.msg}`
-        : `Connected to ArifPay (${res.httpStatus}, ${res.latencyMs}ms). Gateway responded: ${res.msg || 'OK'}`,
+      message,
     };
   } catch (err) {
     return {

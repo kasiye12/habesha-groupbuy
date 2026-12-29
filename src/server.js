@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
@@ -42,8 +43,28 @@ app.use(cors());
 app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true }));
 
-app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, service: 'habesha-groupbuy', time: new Date().toISOString() });
+// Attach request correlation ID for observability & audit debugging
+app.use((req, res, next) => {
+  const reqId = req.headers['x-request-id'] || crypto.randomBytes(6).toString('hex');
+  req.requestId = reqId;
+  res.setHeader('X-Request-Id', reqId);
+  next();
+});
+
+// Readiness & liveness health endpoint verifying live MySQL connectivity
+app.get('/api/health', async (_req, res) => {
+  try {
+    await pool.query('SELECT 1');
+    res.json({
+      ok: true,
+      service: 'habesha-groupbuy',
+      db: 'connected',
+      uptime_seconds: Math.round(process.uptime()),
+      time: new Date().toISOString(),
+    });
+  } catch (err) {
+    res.status(503).json({ ok: false, service: 'habesha-groupbuy', db: 'disconnected', error: err.message });
+  }
 });
 
 app.use('/api', authRoutes);
@@ -160,7 +181,7 @@ async function start() {
   await initDatabase({ seed: true });
 
   // Background expiry & auto-refund cron worker every 30 seconds
-  setInterval(async () => {
+  const sweepTimer = setInterval(async () => {
     try {
       const result = await runExpirySweep();
       if (result.releasedLocks || result.expiredGroups || result.refundedOrders) {
@@ -170,10 +191,26 @@ async function start() {
       console.error('[cron:expiry error]', err.message);
     }
   }, 30 * 1000);
+  sweepTimer.unref();
 
-  app.listen(config.port, () => {
+  const server = app.listen(config.port, () => {
     console.log(`Habesha Group-Buy Platform running at http://localhost:${config.port}`);
     console.log('ArifPay API keys are NOT hardcoded — configure them in Admin Settings UI.');
+  });
+
+  const shutdown = (signal) => {
+    console.log(`[server] Received ${signal}, shutting down gracefully...`);
+    clearInterval(sweepTimer);
+    server.close(async () => {
+      try { await pool.end(); } catch (_) {}
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 8000).unref();
+  };
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('unhandledRejection', (reason) => {
+    console.error('[server unhandledRejection]', reason);
   });
 }
 

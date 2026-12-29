@@ -1,7 +1,7 @@
-import { api, getToken, setToken } from './api.js?v=2';
-import { t } from './i18n.js?v=3';
-import { renderAdminPanel } from './adminPanel.js';
-import { renderVendorPanel } from './vendorPanel.js';
+import { api, getToken, setToken } from './api.js?v=10';
+import { t } from './i18n.js?v=10';
+import { renderAdminPanel } from './adminPanel.js?v=10';
+import { renderVendorPanel } from './vendorPanel.js?v=10';
 
 const savedLoc = (() => {
   try { return JSON.parse(localStorage.getItem('hgb_user_loc') || 'null'); } catch { return null; }
@@ -21,7 +21,166 @@ const state = {
   products: [],
   adminTab: 'overview',
   isTgMiniApp: false,
+  unreadCount: 0,
+  notifFilter: 'ALL',
+  notifUnreadOnly: false,
 };
+
+const ROLE_NOTIF_CATEGORIES = {
+  customer: ['PAYMENT', 'GROUP', 'ORDER', 'DELIVERY', 'REFUND', 'DISPUTE', 'SYSTEM'],
+  vendor: ['APPROVAL', 'ORDER', 'PAYOUT', 'DISPUTE', 'SYSTEM'],
+  rider: ['DELIVERY', 'DISPUTE', 'SYSTEM'],
+  admin: ['APPROVAL', 'DISPUTE', 'DELIVERY', 'REFUND', 'PAYOUT', 'GROUP', 'SYSTEM'],
+};
+
+function fmtRelativeTime(dt) {
+  const diffSec = Math.max(1, Math.floor((Date.now() - new Date(dt).getTime()) / 1000));
+  if (diffSec < 60) return `${diffSec}s`;
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h`;
+  return `${Math.floor(diffSec / 86400)}d`;
+}
+
+function updateNotifBellUI() {
+  const bell = document.querySelector('#notifBellBtn');
+  const badge = document.querySelector('#notifBadge');
+  if (!bell || !badge) return;
+  if (!state.user) {
+    bell.classList.add('hidden');
+    return;
+  }
+  bell.classList.remove('hidden');
+  const cnt = Number(state.unreadCount || 0);
+  if (cnt > 0) {
+    badge.classList.remove('hidden');
+    badge.textContent = cnt > 99 ? '99+' : String(cnt);
+  } else {
+    badge.classList.add('hidden');
+  }
+}
+
+async function refreshUnreadCount() {
+  if (!state.user || !getToken()) {
+    state.unreadCount = 0;
+    updateNotifBellUI();
+    return;
+  }
+  try {
+    const r = await api('/api/notifications/unread-count');
+    state.unreadCount = Number(r.unread_count || 0);
+    updateNotifBellUI();
+  } catch (_) {}
+}
+
+function renderNotifCardHtml(n) {
+  const title = state.lang === 'am' && n.title_am ? n.title_am : n.title;
+  const msg = state.lang === 'am' && n.message_am ? n.message_am : n.message;
+  const sev = ['info', 'success', 'warning', 'urgent'].includes(n.severity) ? n.severity : 'info';
+  return `
+    <article class="notif-card sev-${sev} ${n.is_read ? '' : 'unread'}" data-nid="${n.id}">
+      <div class="notif-card-meta">
+        <span>${n.is_read ? '' : '<span class="notif-dot"></span>'}<span class="notif-cat-tag">${esc(n.category || 'SYSTEM')}</span></span>
+        <span>${esc(fmtRelativeTime(n.created_at))}</span>
+      </div>
+      <div class="notif-title">${esc(title)}</div>
+      <div class="notif-msg">${esc(msg)}</div>
+      <div class="notif-card-actions">
+        ${n.action_view ? `<button type="button" class="btn btn-sm btn-primary" data-notif-open="${n.id}" data-view-target="${esc(n.action_view)}" data-tab-target="${esc(n.action_tab || '')}">${esc(t(state.lang, 'openAlert'))}</button>` : ''}
+        ${!n.is_read ? `<button type="button" class="btn btn-sm btn-outline" data-notif-read="${n.id}">✓ Read</button>` : ''}
+        <button type="button" class="btn btn-sm btn-outline" data-notif-del="${n.id}">${esc(t(state.lang, 'dismissAlert'))}</button>
+      </div>
+    </article>
+  `;
+}
+
+async function openNotificationCenter() {
+  if (!state.user) { openAuthDialog('login'); return; }
+  haptic('light');
+  const dlg = document.querySelector('#notifDialog');
+  const body = document.querySelector('#notifDialogBody');
+  document.querySelector('#notifDialogTitle').textContent = state.lang === 'am' ? 'ማሳወቂያዎች' : 'Notification Center';
+  body.innerHTML = `<div class="empty-state">Loading…</div>`;
+  showModal(dlg);
+  await renderNotificationCenterContent();
+}
+
+async function renderNotificationCenterContent() {
+  const body = document.querySelector('#notifDialogBody');
+  const qs = new URLSearchParams();
+  if (state.notifUnreadOnly) qs.set('unread', '1');
+  if (state.notifFilter && state.notifFilter !== 'ALL') qs.set('category', state.notifFilter);
+  const data = await api(`/api/notifications?${qs.toString()}`);
+  state.unreadCount = Number(data.unread_count || 0);
+  updateNotifBellUI();
+
+  const roleCats = ROLE_NOTIF_CATEGORIES[state.user.role] || ROLE_NOTIF_CATEGORIES.customer;
+
+  body.innerHTML = `
+    <div class="notif-toolbar">
+      <div class="flex-gap">
+        <span class="badge badge-ok">${esc(state.user.role.toUpperCase())}</span>
+        <span style="font-size:0.82rem;color:var(--text-muted)"><strong>${state.unreadCount}</strong> unread</span>
+      </div>
+      <div class="flex-gap">
+        <button type="button" class="btn btn-sm ${state.notifUnreadOnly ? 'btn-accent' : 'btn-outline'}" id="notifUnreadToggle">${esc(t(state.lang, 'unreadOnly'))}</button>
+        <button type="button" class="btn btn-sm btn-outline" id="notifReadAllBtn" ${state.unreadCount === 0 ? 'disabled' : ''}>${esc(t(state.lang, 'markAllRead'))}</button>
+      </div>
+    </div>
+    <div class="notif-filters">
+      <button type="button" class="cat-pill" data-ncat="ALL" aria-pressed="${state.notifFilter === 'ALL'}">${esc(t(state.lang, 'allAlerts'))}</button>
+      ${roleCats.map((c) => {
+        const meta = (data.categories || []).find((x) => x.category === c);
+        const u = meta?.unread ? ` (${meta.unread})` : '';
+        return `<button type="button" class="cat-pill" data-ncat="${c}" aria-pressed="${state.notifFilter === c}">${c}${u}</button>`;
+      }).join('')}
+    </div>
+    <div id="notifListWrap">
+      ${data.notifications.length === 0
+        ? `<div class="empty-state" style="padding:1.5rem">${esc(t(state.lang, 'noNotifs'))}</div>`
+        : data.notifications.map(renderNotifCardHtml).join('')}
+    </div>
+  `;
+
+  body.querySelector('#notifUnreadToggle').addEventListener('click', () => {
+    state.notifUnreadOnly = !state.notifUnreadOnly;
+    renderNotificationCenterContent();
+  });
+  body.querySelector('#notifReadAllBtn').addEventListener('click', async () => {
+    await api('/api/notifications/read-all', { method: 'POST' });
+    state.unreadCount = 0;
+    updateNotifBellUI();
+    renderNotificationCenterContent();
+  });
+  body.querySelectorAll('[data-ncat]').forEach((b) => b.addEventListener('click', () => {
+    state.notifFilter = b.dataset.ncat;
+    renderNotificationCenterContent();
+  }));
+  body.querySelectorAll('[data-notif-read]').forEach((b) => b.addEventListener('click', async () => {
+    const r = await api(`/api/notifications/${b.dataset.notifRead}/read`, { method: 'POST' });
+    state.unreadCount = Number(r.unread_count || 0);
+    updateNotifBellUI();
+    renderNotificationCenterContent();
+  }));
+  body.querySelectorAll('[data-notif-del]').forEach((b) => b.addEventListener('click', async () => {
+    const r = await api(`/api/notifications/${b.dataset.notifDel}`, { method: 'DELETE' });
+    state.unreadCount = Number(r.unread_count || 0);
+    updateNotifBellUI();
+    renderNotificationCenterContent();
+  }));
+  body.querySelectorAll('[data-notif-open]').forEach((b) => b.addEventListener('click', async () => {
+    const nid = b.dataset.notifOpen;
+    const viewTarget = b.dataset.viewTarget;
+    const tabTarget = b.dataset.tabTarget;
+    await api(`/api/notifications/${nid}/read`, { method: 'POST' }).catch(() => {});
+    document.querySelector('#notifDialog')?.close();
+    if (viewTarget) {
+      state.view = viewTarget;
+      if (viewTarget === 'admin' && tabTarget) state.adminTab = tabTarget;
+      await renderApp();
+    }
+    refreshUnreadCount();
+  }));
+}
 
 function fmtDistance(km) {
   if (km === null || km === undefined || Number.isNaN(Number(km))) return '';
@@ -45,6 +204,206 @@ function renderGroupLocationHtml(g) {
     ${distText ? `<span class="distance-badge ${isNear ? 'near' : ''}">${esc(distText)} ${esc(t(state.lang, 'distanceAway'))}</span>` : ''}
     ${hasCoords ? `<a class="map-link" href="https://www.google.com/maps?q=${encodeURIComponent(`${g.latitude},${g.longitude}`)}" target="_blank" rel="noopener noreferrer">${esc(t(state.lang, 'viewMap'))}</a>` : ''}
   </div>`;
+}
+
+function renderInlineMemberChipsHtml(g) {
+  if (!state.user) return '';
+  const preview = Array.isArray(g.members_preview) ? g.members_preview : [];
+  if (preview.length === 0) return '';
+  return `<div class="inline-members-list" aria-label="${esc(t(state.lang, 'groupMembers'))}">
+    ${preview.map((m) => `
+      <span class="inline-member-chip ${m.is_me ? 'is-me' : ''} ${m.is_paid === false ? 'is-paying' : ''}">
+        <span class="avatar-dot av-c${Number(m.color_idx || 0) % 8} ${m.is_me ? 'is-me' : ''} ${m.is_paid === false ? 'is-paying' : ''}">${esc(m.initials)}</span>
+        <span class="inline-member-name">${esc(m.is_me ? `${t(state.lang, 'youBadge')} (${m.display_name.split(' ')[0]})` : m.display_name)}</span>
+        ${m.is_creator ? `<span title="${esc(t(state.lang, 'creatorBadge'))}">👑</span>` : ''}
+        <span class="inline-member-dot ${m.is_paid === false ? 'paying' : 'paid'}" title="${esc(m.is_paid === false ? t(state.lang, 'payingLegend') : t(state.lang, 'paidLegend'))}"></span>
+      </span>
+    `).join('')}
+  </div>`;
+}
+
+function renderAvatarStackHtml(g, { compact = false } = {}) {
+  const totalOccupied = Number(g.paid_count || 0) + Number(g.active_locked_count || 0);
+  if (!state.user) {
+    return `<button type="button" class="members-strip-btn ${compact ? 'compact' : ''}" data-open-members="${esc(g.code)}">
+      <span class="members-strip-left">
+        <span class="members-summary-text">🔒 ${esc(t(state.lang, 'signInToViewMembers'))} (${g.paid_count || 0}/${g.target_size})</span>
+      </span>
+      <span class="members-strip-cta">${esc(t(state.lang, 'signIn'))} ›</span>
+    </button>`;
+  }
+
+  const preview = Array.isArray(g.members_preview) ? g.members_preview : [];
+  const shown = preview.slice(0, compact ? 3 : 4);
+  const overflow = Math.max(0, totalOccupied - shown.length);
+  const names = preview.slice(0, 2).map((m) => m.is_me ? t(state.lang, 'youBadge') : m.display_name);
+  let summary = '';
+  if (names.length > 0) {
+    summary = names.join(', ') + (totalOccupied > names.length ? ` +${totalOccupied - names.length}` : '');
+  } else {
+    summary = `${g.paid_count || 0}/${g.target_size} ${t(state.lang, 'groupMembers')}`;
+  }
+
+  return `<button type="button" class="members-strip-btn ${compact ? 'compact' : ''}" data-open-members="${esc(g.code)}" aria-label="${esc(t(state.lang, 'viewMembers'))} ${esc(g.code)}">
+    <span class="members-strip-left">
+      ${shown.length ? `
+        <span class="avatar-stack">
+          ${shown.map((m) => `<span class="avatar-dot av-c${Number(m.color_idx || 0) % 8} ${m.is_me ? 'is-me' : ''} ${m.is_paid === false ? 'is-paying' : ''}" title="${esc(m.display_name)}">${esc(m.initials)}</span>`).join('')}
+          ${overflow > 0 ? `<span class="avatar-dot is-more">+${overflow}</span>` : ''}
+        </span>
+      ` : '<span aria-hidden="true">👥</span>'}
+      <span class="members-summary-text">${esc(summary)}</span>
+    </span>
+    <span class="members-strip-cta">${esc(t(state.lang, 'groupMembers'))} ›</span>
+  </button>`;
+}
+
+function zoneLabel(z) {
+  return z === 'sebeta_hawas' ? t(state.lang, 'zoneSebeta') : t(state.lang, 'zoneAddis');
+}
+
+async function openGroupMembersDialog(groupCode) {
+  if (!state.user) {
+    toast(t(state.lang, 'signInToViewMembers'), 'warn');
+    openAuthDialog('login');
+    return;
+  }
+  haptic('light');
+  const dlg = document.querySelector('#membersDialog');
+  const body = document.querySelector('#membersDialogBody');
+  document.querySelector('#membersDialogTitle').textContent = `${t(state.lang, 'membersDialogTitle')} · ${groupCode}`;
+  body.innerHTML = `<div class="loading-wrap"><progress aria-label="Loading" class="loading-spinner"></progress><span>${state.lang === 'am' ? 'በመጫን ላይ…' : 'Loading…'}</span></div>`;
+  showModal(dlg);
+
+  try {
+    const data = await api(`/api/groups/${encodeURIComponent(groupCode)}/members`);
+    const g = data.group;
+    const members = Array.isArray(data.members) ? data.members : [];
+    const legacyCount = Number(data.legacy_filled_count || 0);
+    const openSlots = Number(data.open_slots || 0);
+    const title = state.lang === 'am' ? g.title_am : g.title_en;
+    const paidPct = Math.min(100, (Number(g.paid_count || 0) / Math.max(1, Number(g.target_size || 1))) * 100);
+    const payingPct = Math.min(100 - paidPct, (Number(g.active_locked_count || 0) / Math.max(1, Number(g.target_size || 1))) * 100);
+
+    const openSlotRows = Array.from({ length: Math.min(openSlots, 6) }, (_, idx) => {
+      const seatNum = Number(g.paid_count || 0) + Number(g.active_locked_count || 0) + idx + 1;
+      return `
+        <div class="member-row is-open">
+          <div class="member-avatar open-slot">+</div>
+          <div class="member-info">
+            <div class="member-name" style="color:var(--text-muted)">${state.lang === 'am' ? `ቦታ #${seatNum}` : `Slot #${seatNum}`}</div>
+            <div class="member-meta-line">${esc(t(state.lang, 'openSlotWaiting'))}</div>
+          </div>
+          <span class="badge badge-muted">${esc(t(state.lang, 'openSlotLegend'))}</span>
+        </div>
+      `;
+    }).join('');
+
+    const moreOpenCount = Math.max(0, openSlots - 6);
+
+    body.innerHTML = `
+      <div class="members-hero">
+        ${g.image_path ? `<img src="${esc(g.image_path)}" alt="${esc(title)}" class="members-hero-thumb" />` : ''}
+        <div style="min-width:0;flex:1">
+          <div class="row-between" style="gap:0.4rem">
+            <strong style="font-size:0.95rem;line-height:1.25">${esc(title)}</strong>
+            <button type="button" class="btn btn-sm btn-outline" id="refreshMembersBtn" title="${esc(t(state.lang, 'refreshMembers'))}">↻</button>
+          </div>
+          <div style="font-size:0.78rem;color:var(--text-muted);margin-top:0.2rem">
+            <span class="mono" style="font-weight:700">${esc(g.code)}</span> · 📍 ${esc(g.location_name || zoneLabel(g.location_zone))}
+          </div>
+          <div style="font-size:0.8rem;margin-top:0.2rem;display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap">
+            <strong style="color:var(--primary)">${fmtMoney(g.group_price)}</strong>
+            <span class="badge ${g.status === 'FILLED' ? 'badge-ok' : g.status === 'OPEN' ? 'badge-info' : 'badge-muted'}">${esc(g.status)}</span>
+            ${g.status === 'OPEN' ? `<span class="countdown" data-expires="${esc(g.expires_at)}" style="font-size:0.78rem;font-weight:700">${fmtCountdown(g.expires_at)}</span>` : ''}
+          </div>
+        </div>
+      </div>
+
+      <div class="seg-progress-track" role="progressbar" aria-valuenow="${g.paid_count}" aria-valuemin="0" aria-valuemax="${g.target_size}">
+        <div class="seg-fill-paid" style="width:${paidPct}%"></div>
+        <div class="seg-fill-paying" style="width:${payingPct}%"></div>
+      </div>
+      <div class="members-legend">
+        <span class="members-legend-item"><span class="legend-dot paid"></span>${g.paid_count} ${esc(t(state.lang, 'paidLegend'))}</span>
+        ${g.active_locked_count > 0 ? `<span class="members-legend-item"><span class="legend-dot paying"></span>${g.active_locked_count} ${esc(t(state.lang, 'payingLegend'))}</span>` : ''}
+        <span class="members-legend-item"><span class="legend-dot open"></span>${openSlots} ${esc(t(state.lang, 'openSlotLegend'))}</span>
+      </div>
+
+      <div class="members-list">
+        ${members.map((m) => {
+          const badgeTone = ['ok', 'warn', 'info', 'danger'].includes(m.status_tone) ? m.status_tone : 'muted';
+          const statusLabel = state.lang === 'am' ? m.status_label_am : m.status_label_en;
+          return `
+            <article class="member-row ${m.is_me ? 'is-me' : ''} ${!m.is_paid ? 'is-paying' : ''}">
+              <div class="member-avatar av-c${Number(m.color_idx || 0) % 8}">
+                ${esc(m.initials)}
+                ${m.is_creator ? `<span class="member-crown" title="${esc(t(state.lang, 'creatorBadge'))}">👑</span>` : ''}
+              </div>
+              <div class="member-info">
+                <div class="member-name-line">
+                  <span class="member-name">${esc(m.display_name)}</span>
+                  ${m.is_me ? `<span class="badge badge-ok">${esc(t(state.lang, 'youBadge'))}</span>` : ''}
+                  ${m.is_creator ? `<span class="badge badge-warn">${esc(t(state.lang, 'creatorBadge'))}</span>` : ''}
+                </div>
+                <div class="member-meta-line">
+                  <span>📍 ${esc(zoneLabel(m.zone))}</span>
+                  <span>· ${esc(fmtRelativeTime(m.joined_at))} ${state.lang === 'am' ? 'በፊት' : 'ago'}</span>
+                  ${m.order_number ? `<span class="mono">· ${esc(m.order_number)}</span>` : ''}
+                  ${m.contact_phone ? `<span class="mono">· ${esc(m.contact_phone)}</span>` : ''}
+                </div>
+              </div>
+              <div class="member-status-col">
+                <span class="badge badge-${badgeTone}">${m.is_paid ? '✓' : '⏳'} ${esc(statusLabel)}</span>
+                ${m.lock_expires_at ? `<span class="countdown" data-expires="${esc(m.lock_expires_at)}" style="font-size:0.7rem">${fmtCountdown(m.lock_expires_at)}</span>` : ''}
+              </div>
+            </article>
+          `;
+        }).join('')}
+
+        ${legacyCount > 0 ? `
+          <div class="member-row" style="background:var(--primary-soft);border-color:var(--primary)">
+            <div class="member-avatar av-c0">✓</div>
+            <div class="member-info">
+              <div class="member-name">+${legacyCount} ${esc(t(state.lang, 'legacySlotsNote'))}</div>
+              <div class="member-meta-line">${state.lang === 'am' ? 'በኤስክሮው የተያዙ ቀዳሚ ክፍያዎች' : 'Confirmed earlier escrow slots'}</div>
+            </div>
+            <span class="badge badge-ok">✓ ${esc(t(state.lang, 'paidLegend'))}</span>
+          </div>
+        ` : ''}
+
+        ${openSlotRows}
+        ${moreOpenCount > 0 ? `<div style="text-align:center;font-size:0.78rem;color:var(--text-muted);padding:0.2rem">+${moreOpenCount} more open slot(s)</div>` : ''}
+      </div>
+
+      ${data.privacy_mode === 'masked' ? `<div class="privacy-footer">🔒 ${esc(t(state.lang, 'privacyNote'))}</div>` : `<div class="privacy-footer">🛡️ ${esc(data.privacy_mode === 'full' ? 'Admin operational view: full member order & contact references shown.' : 'Vendor fulfillment view: order numbers & masked buyer phone shown.')}</div>`}
+
+      <div class="members-footer-actions">
+        ${g.user_join_status && g.user_join_status !== 'NONE'
+          ? `<button type="button" class="btn btn-primary" id="memViewOrderBtn">${esc(t(state.lang, 'viewMyOrder'))}</button>`
+          : (g.status === 'OPEN' && openSlots > 0 && state.user.role === 'customer')
+            ? `<button type="button" class="btn btn-primary" id="memJoinGroupBtn">${esc(t(state.lang, 'joinGroup'))}</button>`
+            : ''}
+        <button type="button" class="btn btn-outline" id="memShareBtn">${esc(t(state.lang, 'shareBtn'))}</button>
+      </div>
+    `;
+
+    body.querySelector('#refreshMembersBtn')?.addEventListener('click', () => openGroupMembersDialog(groupCode));
+    body.querySelector('#memViewOrderBtn')?.addEventListener('click', () => {
+      dlg.close();
+      state.view = 'orders';
+      renderApp();
+    });
+    body.querySelector('#memJoinGroupBtn')?.addEventListener('click', () => {
+      dlg.close();
+      openCheckoutDialog({ ...g, id: g.product_id }, g);
+    });
+    body.querySelector('#memShareBtn')?.addEventListener('click', () => {
+      openShareDialog(g, g.code);
+    });
+  } catch (err) {
+    body.innerHTML = `<div class="empty-state" style="color:var(--danger)">${esc(err.message)}</div>`;
+  }
 }
 
 function saveUserLocation(loc) {
@@ -169,12 +528,61 @@ function toast(msg, type = 'ok') {
   else if (type === 'warn') haptic('warning');
   else haptic('success');
 
+  const icon = type === 'error' ? '❌' : type === 'warn' ? '⚠️' : '✅';
   const region = document.querySelector('#toastRegion');
   const el = document.createElement('div');
   el.className = `toast ${type}`;
-  el.textContent = msg;
+  const span = document.createElement('span');
+  span.textContent = `${icon} ${msg}`;
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'toast-close';
+  closeBtn.setAttribute('aria-label', 'Dismiss notification');
+  closeBtn.textContent = '×';
+  closeBtn.addEventListener('click', () => el.remove());
+  el.appendChild(span);
+  el.appendChild(closeBtn);
   region.appendChild(el);
-  setTimeout(() => el.remove(), 4200);
+  setTimeout(() => el.remove(), 4800);
+}
+
+function renderOrderStepper(status) {
+  const s = String(status || '');
+  if (['REFUNDED', 'REFUND_PENDING', 'REFUND_FAILED'].includes(s)) {
+    return `<div class="escrow-stepper" aria-label="Refund status">
+      <div class="escrow-step done"><span class="escrow-step-dot">✓</span><span>Escrow</span></div>
+      <div class="escrow-step done"><span class="escrow-step-dot">⏱</span><span>Expired</span></div>
+      <div class="escrow-step ${s === 'REFUND_FAILED' ? 'alert' : 'active'}"><span class="escrow-step-dot">${s === 'REFUND_FAILED' ? '!' : '↩'}</span><span>Refund</span></div>
+      <div class="escrow-step ${s === 'REFUNDED' ? 'done' : ''}"><span class="escrow-step-dot">${s === 'REFUNDED' ? '✓' : '·'}</span><span>Done</span></div>
+    </div>`;
+  }
+  const rankMap = {
+    PENDING_PAYMENT: 0,
+    CANCELLED: -1,
+    ESCROW_HELD: 1,
+    CONFIRMED_FOR_DISPATCH: 2,
+    PICKED_UP: 3,
+    OUT_FOR_DELIVERY: 3,
+    FAILED_ATTEMPT: 3,
+    RETURN_HOLD: 3,
+    DISPUTED: 3,
+    SETTLED: 4,
+  };
+  const rank = rankMap[s] ?? 0;
+  const steps = [
+    { idx: 1, lbl: 'Escrow', icon: '🔒' },
+    { idx: 2, lbl: 'Group Filled', icon: '👥' },
+    { idx: 3, lbl: s === 'DISPUTED' ? 'Disputed' : 'Delivery', icon: s === 'DISPUTED' ? '!' : '🚚' },
+    { idx: 4, lbl: 'OTP Settled', icon: '✓' },
+  ];
+  return `<div class="escrow-stepper" aria-label="Order escrow progress">
+    ${steps.map((st) => {
+      let cls = '';
+      if (rank >= st.idx) cls = st.idx === 3 && s === 'DISPUTED' ? 'alert' : 'done';
+      else if (rank + 1 === st.idx && rank >= 0) cls = 'active';
+      return `<div class="escrow-step ${cls}"><span class="escrow-step-dot">${cls === 'done' ? '✓' : st.icon}</span><span>${st.lbl}</span></div>`;
+    }).join('')}
+  </div>`;
 }
 
 // Safari fallback for <dialog closedby="any"> per Modern Web Guidance
@@ -265,6 +673,8 @@ function updateChromeText() {
     authArea.querySelector('#signOutBtn')?.addEventListener('click', () => {
       setToken('');
       state.user = null;
+      state.unreadCount = 0;
+      updateNotifBellUI();
       toast(state.lang === 'am' ? 'ወጥተዋል።' : 'Signed out.');
       renderApp();
     });
@@ -273,6 +683,7 @@ function updateChromeText() {
     authArea.querySelector('#signInBtn').addEventListener('click', () => openAuthDialog('login'));
   }
 
+  updateNotifBellUI();
   renderGatewayBanner();
   syncTelegramBackButton();
 }
@@ -530,12 +941,18 @@ function openShareDialog(product, groupCode = null) {
   showModal(dlg);
 }
 
+function fmtSlotsLeft(n) {
+  const count = Math.max(0, Number(n || 0));
+  if (state.lang === 'am') return `${count} ${t(state.lang, 'slotsLeft')}`;
+  return `${count} ${count === 1 ? 'slot left' : 'slots left'}`;
+}
+
 async function openProductDetail(productId) {
   haptic('light');
   const dlg = document.querySelector('#productDialog');
   const body = document.querySelector('#productDialogBody');
   document.querySelector('#productDialogTitle').textContent = state.lang === 'am' ? 'የምርት ዝርዝር' : 'Product Details';
-  body.innerHTML = `<div class="empty-state">Loading…</div>`;
+  body.innerHTML = `<div class="loading-wrap"><progress aria-label="Loading" class="loading-spinner"></progress><span>${state.lang === 'am' ? 'በመጫን ላይ…' : 'Loading…'}</span></div>`;
   showModal(dlg);
 
   try {
@@ -545,58 +962,114 @@ async function openProductDetail(productId) {
     const desc = state.lang === 'am' ? (product.description_am || product.description_en) : (product.description_en || product.description_am);
     const feeAddis = state.publicConfig?.delivery_fees?.addis_ababa ?? 60;
     const feeSebeta = state.publicConfig?.delivery_fees?.sebeta_hawas ?? 95;
+    const savingsAmt = Math.max(0, Number(product.regular_price || 0) - Number(product.group_price || 0));
     const discountPct = product.regular_price > 0
-      ? Math.round(((Number(product.regular_price) - Number(product.group_price)) / Number(product.regular_price)) * 100)
+      ? Math.round((savingsAmt / Number(product.regular_price)) * 100)
       : 0;
     product.discount_percent = discountPct;
 
     document.querySelector('#productDialogTitle').textContent = title;
     body.innerHTML = `
-      ${product.image_path ? `<img src="${esc(product.image_path)}" alt="${esc(title)}" class="detail-hero-img" />` : ''}
-      <div class="row-between" style="margin-block-end:0.45rem">
-        <div class="price-row">
-          <span class="price-group">${fmtMoney(product.group_price)}</span>
-          <span class="price-regular">${fmtMoney(product.regular_price)}</span>
+      <div class="pd-hero">
+        <div class="pd-media">
+          ${product.image_path ? `<img src="${esc(product.image_path)}" alt="${esc(title)}" />` : ''}
+          <span class="discount-badge">${esc(t(state.lang, 'save'))} ${discountPct}%</span>
+          <span class="cat-tag">${esc(product.category_icon || '')} ${esc(state.lang === 'am' ? (product.category_name_am || '') : (product.category_name_en || ''))}</span>
         </div>
-        <span class="badge badge-warn">${esc(t(state.lang, 'save'))} ${discountPct}%</span>
-      </div>
-      <div class="product-meta" style="margin-block-end:0.65rem">
-        <span class="meta-chip">🏪 ${esc(product.vendor_name || '')}</span>
-        <span class="meta-chip">👥 ${product.target_group_size} buyers · ${product.group_duration_hours}h</span>
-        <span class="meta-chip">📦 ${product.stock_qty} in stock</span>
-        ${product.expiry_date ? `<span class="meta-chip">📅 ${esc(t(state.lang, 'expiryLabel'))} ${esc(String(product.expiry_date).slice(0, 10))}</span>` : ''}
-        ${product.warranty_months ? `<span class="meta-chip">🛠️ ${esc(t(state.lang, 'warrantyLabel'))} ${product.warranty_months} ${esc(t(state.lang, 'months'))}</span>` : ''}
-      </div>
-      <p style="font-size:0.9rem;color:var(--text-muted);margin:0 0 0.7rem">${esc(desc || '')}</p>
-      <div class="escrow-note-bar">🛡️ ${esc(t(state.lang, 'escrowGuarantee'))}</div>
-      <div style="font-size:0.82rem;color:var(--text-muted);margin-block-end:0.85rem">
-        🚚 ${esc(t(state.lang, 'zoneAddis'))}: <strong>${fmtMoney(feeAddis)}</strong> · ${esc(t(state.lang, 'zoneSebeta'))}: <strong>${fmtMoney(feeSebeta)}</strong>
+        <div class="pd-info">
+          <div class="pd-price-box">
+            <div class="price-row" style="align-items:baseline">
+              <span class="price-group" style="font-size:1.55rem">${fmtMoney(product.group_price)}</span>
+              <span class="price-regular">${fmtMoney(product.regular_price)}</span>
+            </div>
+            ${savingsAmt > 0 ? `<span class="badge badge-ok">🎉 ${esc(t(state.lang, 'save'))} ${fmtMoney(savingsAmt)}</span>` : ''}
+          </div>
+          <p class="pd-desc">${esc(desc || '')}</p>
+          <div class="pd-specs">
+            <span class="meta-chip">🏪 ${esc(product.vendor_name || '')}</span>
+            <span class="meta-chip">👥 ${product.target_group_size} ${state.lang === 'am' ? 'ገዢዎች' : 'buyers'}</span>
+            <span class="meta-chip">⏱ ${product.group_duration_hours}h</span>
+            <span class="meta-chip">📦 ${product.stock_qty} ${state.lang === 'am' ? 'ክምችት' : 'in stock'}</span>
+            ${product.expiry_date ? `<span class="meta-chip">📅 ${esc(t(state.lang, 'expiryLabel'))} ${esc(String(product.expiry_date).slice(0, 10))}</span>` : ''}
+            ${product.warranty_months ? `<span class="meta-chip">🛠️ ${esc(t(state.lang, 'warrantyLabel'))} ${product.warranty_months} ${esc(t(state.lang, 'months'))}</span>` : ''}
+          </div>
+          <div class="escrow-note-bar" style="margin:0">🛡️ ${esc(t(state.lang, 'escrowGuarantee'))}</div>
+          <div class="pd-delivery-row">
+            <span>🚚 ${esc(t(state.lang, 'zoneAddis'))}: <strong>${fmtMoney(feeAddis)}</strong></span>
+            <span>·</span>
+            <span>${esc(t(state.lang, 'zoneSebeta'))}: <strong>${fmtMoney(feeSebeta)}</strong></span>
+          </div>
+        </div>
       </div>
 
-      ${product.open_groups?.length ? `
-        <h3 style="font-size:0.95rem;margin:0 0 0.5rem">🔥 ${esc(t(state.lang, 'groupsTitle'))}</h3>
-        <div class="open-groups" style="margin-block-end:0.9rem">
-          ${product.open_groups.map((g) => {
-            const pct = Math.min(100, Math.round((Number(g.paid_count) / Number(g.target_size)) * 100));
-            return `
-              <div class="group-slot-row">
-                <div class="group-progress-wrap">
-                  <div class="group-progress-label">
-                    <span>${esc(g.code)} · ${g.slots_remaining} ${esc(t(state.lang, 'slotsLeft'))}</span>
-                    <span class="countdown" data-expires="${esc(g.expires_at)}">${fmtCountdown(g.expires_at)}</span>
+      <section class="pd-groups-section">
+        <div class="pd-section-head">
+          <h3>🔥 ${esc(t(state.lang, 'groupsTitle'))}</h3>
+          <span class="badge badge-info">${product.open_groups?.length || 0}</span>
+        </div>
+
+        ${product.open_groups?.length ? `
+          <div class="pd-groups-list">
+            ${product.open_groups.map((g) => {
+              const paidPct = Math.min(100, (Number(g.paid_count || 0) / Math.max(1, Number(g.target_size || 1))) * 100);
+              const payingPct = Math.min(100 - paidPct, (Number(g.active_locked_count || 0) / Math.max(1, Number(g.target_size || 1))) * 100);
+              const isJoined = g.user_join_status === 'JOINED';
+              const isPending = g.user_join_status === 'PENDING_PAYMENT';
+              const isAlmostFull = g.slots_remaining === 1 && !isJoined && !isPending;
+              return `
+                <article class="pd-group-card ${isJoined ? 'is-joined' : ''} ${isAlmostFull ? 'is-urgent' : ''}">
+                  <div class="pd-gc-top">
+                    <div class="flex-gap" style="gap:0.4rem">
+                      <span class="mono pd-gc-code">${esc(g.code)}</span>
+                      ${isJoined ? `<span class="badge badge-ok">${esc(t(state.lang, 'alreadyJoined'))}</span>` : ''}
+                      ${isPending ? `<span class="badge badge-warn">${esc(t(state.lang, 'pendingPaymentBadge'))}</span>` : ''}
+                      ${isAlmostFull ? `<span class="badge badge-warn">🔥 ${esc(t(state.lang, 'almostFull'))}</span>` : ''}
+                    </div>
+                    <span class="pd-gc-timer">⏱ <span class="countdown" data-expires="${esc(g.expires_at)}">${fmtCountdown(g.expires_at)}</span></span>
                   </div>
-                  <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
-                  ${renderGroupLocationHtml(g)}
-                </div>
-                <button type="button" class="btn btn-sm btn-accent" data-det-join="${g.id}" ${g.slots_remaining <= 0 ? 'disabled' : ''}>${esc(t(state.lang, 'joinGroup'))}</button>
-              </div>
-            `;
-          }).join('')}
-        </div>
-      ` : ''}
 
-      <div class="card-actions">
-        <button type="button" class="btn btn-primary" id="detStartGroup">${esc(t(state.lang, 'startGroup'))}</button>
+                  <div class="pd-gc-progress">
+                    <div class="group-progress-label">
+                      <span><strong>${g.paid_count}/${g.target_size}</strong> ${esc(t(state.lang, 'paidLegend'))}${Number(g.active_locked_count || 0) > 0 ? ` · ${g.active_locked_count} ${esc(t(state.lang, 'payingLegend'))}` : ''} · ${esc(fmtSlotsLeft(g.slots_remaining))}</span>
+                    </div>
+                    <div class="seg-progress-track" style="height:8px;margin-top:5px">
+                      <div class="seg-fill-paid" style="width:${paidPct}%"></div>
+                      <div class="seg-fill-paying" style="width:${payingPct}%"></div>
+                    </div>
+                  </div>
+
+                  <div class="pd-gc-meta">
+                    ${renderGroupLocationHtml(g)}
+                  </div>
+
+                  <div class="pd-gc-members">
+                    ${state.user && g.members_preview?.length
+                      ? `${renderInlineMemberChipsHtml(g)}
+                         <button type="button" class="btn btn-sm btn-outline" data-open-members="${esc(g.code)}">👥 ${esc(t(state.lang, 'viewMembers'))} ›</button>`
+                      : `<button type="button" class="members-strip-btn compact" data-open-members="${esc(g.code)}" style="margin-top:0">
+                           <span class="members-summary-text">${state.user ? `👥 ${g.paid_count || 0}/${g.target_size} ${esc(t(state.lang, 'groupMembers'))}` : `🔒 ${esc(t(state.lang, 'signInToViewMembers'))} (${g.paid_count || 0}/${g.target_size})`}</span>
+                           <span class="members-strip-cta">${state.user ? esc(t(state.lang, 'viewMembers')) : esc(t(state.lang, 'signIn'))} ›</span>
+                         </button>`}
+                  </div>
+
+                  <div class="pd-gc-actions">
+                    ${g.user_join_status && g.user_join_status !== 'NONE'
+                      ? `<button type="button" class="btn btn-outline" data-view-my-order="${g.user_order_id || ''}">${esc(t(state.lang, 'viewMyOrder'))}</button>`
+                      : `<button type="button" class="btn btn-primary" data-det-join="${g.id}" ${g.slots_remaining <= 0 ? 'disabled' : ''}>${esc(t(state.lang, 'joinGroup'))}</button>`}
+                  </div>
+                </article>
+              `;
+            }).join('')}
+          </div>
+        ` : `
+          <div class="pd-empty-groups">
+            <p>${esc(t(state.lang, 'noGroups'))}</p>
+          </div>
+        `}
+      </section>
+
+      <div class="pd-footer-bar">
+        <button type="button" class="btn btn-primary" id="detStartGroup">+ ${esc(t(state.lang, 'startGroup'))}</button>
         <button type="button" class="btn btn-outline" id="detShare">${esc(t(state.lang, 'shareBtn'))}</button>
       </div>
     `;
@@ -608,6 +1081,14 @@ async function openProductDetail(productId) {
     body.querySelector('#detShare').addEventListener('click', () => {
       openShareDialog(product, product.open_groups?.[0]?.code || null);
     });
+    body.querySelectorAll('[data-open-members]').forEach((b) => b.addEventListener('click', () => {
+      openGroupMembersDialog(b.dataset.openMembers);
+    }));
+    body.querySelectorAll('[data-view-my-order]').forEach((b) => b.addEventListener('click', () => {
+      dlg.close();
+      state.view = 'orders';
+      renderApp();
+    }));
     body.querySelectorAll('[data-det-join]').forEach((b) => b.addEventListener('click', () => {
       const grp = product.open_groups.find((g) => String(g.id) === b.dataset.detJoin);
       if (grp) {
@@ -625,6 +1106,21 @@ function openCheckoutDialog(product, group = null) {
   if (!state.user) {
     toast(state.lang === 'am' ? 'እባክዎ መጀመሪያ ይግቡ።' : 'Please sign in first to join a group.', 'warn');
     openAuthDialog('login');
+    return;
+  }
+  if (state.user.role !== 'customer') {
+    toast(t(state.lang, 'customerOnlyNotice'), 'warn');
+    return;
+  }
+  if (group?.user_join_status && group.user_join_status !== 'NONE') {
+    toast(
+      group.user_join_status === 'PENDING_PAYMENT'
+        ? (state.lang === 'am' ? 'በዚህ ቡድን ውስጥ ያልተጠናቀቀ ክፍያ አለዎት — ወደ ትዕዛዞቼ ይሂዱ።' : 'You already have a pending reservation in this group — redirecting to My Orders.')
+        : (state.lang === 'am' ? 'ይህን ቡድን ቀድመው ተቀላቅለዋል — ወደ ትዕዛዞቼ ይሂዱ።' : 'You have already joined this group — redirecting to My Orders.'),
+      'warn'
+    );
+    state.view = 'orders';
+    renderApp();
     return;
   }
 
@@ -842,6 +1338,16 @@ function openCheckoutDialog(product, group = null) {
       }
     } catch (err) {
       toast(err.message, 'error');
+      if (err.code === 'ALREADY_IN_GROUP' || err.code === 'ALREADY_IN_GROUP_PENDING') {
+        dlg.close();
+        state.view = 'orders';
+        renderApp();
+        return;
+      }
+      if (err.code === 'ROLE_NOT_CUSTOMER' || err.code === 'CANNOT_BUY_OWN_PRODUCT') {
+        dlg.close();
+        return;
+      }
       btn.disabled = false;
     }
   });
@@ -912,48 +1418,46 @@ async function renderShop(root) {
         ${state.products.map((p) => {
           const title = state.lang === 'am' ? p.title_am : p.title_en;
           const catName = state.lang === 'am' ? p.category_name_am : p.category_name_en;
+          const openCount = p.open_groups.length;
+          const minSlots = openCount ? Math.min(...p.open_groups.map((g) => Number(g.slots_remaining || 0))) : null;
+          const anyJoined = p.open_groups.some((g) => g.user_join_status === 'JOINED');
+          const anyPending = p.open_groups.some((g) => g.user_join_status === 'PENDING_PAYMENT');
           return `
-            <article class="product-card">
+            <article class="product-card product-card-clean">
               <div class="product-media" data-detail="${p.id}">
                 ${p.image_path ? `<img src="${esc(p.image_path)}" alt="${esc(title)}" loading="lazy" />` : ''}
                 <span class="discount-badge">${esc(t(state.lang, 'save'))} ${p.discount_percent}%</span>
                 <span class="cat-tag">${esc(p.category_icon)} ${esc(catName)}</span>
               </div>
               <div class="product-body">
-                <button type="button" class="product-title-btn" data-detail="${p.id}">${esc(title)}</button>
+                <button type="button" class="product-title-btn product-title-clamp" data-detail="${p.id}">${esc(title)}</button>
                 <div class="product-meta">
                   <span class="meta-chip">🏪 ${esc(p.vendor_name || '')}</span>
-                  ${p.expiry_date ? `<span class="meta-chip">📅 ${esc(t(state.lang, 'expiryLabel'))} ${esc(String(p.expiry_date).slice(0, 10))}</span>` : ''}
-                  ${p.warranty_months ? `<span class="meta-chip">🛠️ ${esc(t(state.lang, 'warrantyLabel'))} ${p.warranty_months} ${esc(t(state.lang, 'months'))}</span>` : ''}
+                  ${p.expiry_date ? `<span class="meta-chip">📅 ${esc(String(p.expiry_date).slice(0, 10))}</span>` : ''}
+                  ${p.warranty_months ? `<span class="meta-chip">🛠️ ${p.warranty_months} ${esc(t(state.lang, 'months'))}</span>` : ''}
                 </div>
                 <div class="price-row">
                   <span class="price-group">${fmtMoney(p.group_price)}</span>
                   <span class="price-regular">${fmtMoney(p.regular_price)}</span>
                 </div>
 
-                ${p.open_groups.length > 0 ? `
-                  <div class="open-groups">
-                    ${p.open_groups.slice(0, 2).map((g) => {
-                      const pct = Math.min(100, Math.round((Number(g.paid_count) / Number(g.target_size)) * 100));
-                      return `
-                        <div class="group-slot-row">
-                          <div class="group-progress-wrap">
-                            <div class="group-progress-label">
-                              <span>${g.slots_remaining} ${esc(t(state.lang, 'slotsLeft'))}${g.active_locked_count ? ` (${g.active_locked_count} ${esc(t(state.lang, 'lockedSlots'))})` : ''}</span>
-                              <span class="countdown" data-expires="${esc(g.expires_at)}">${fmtCountdown(g.expires_at)}</span>
-                            </div>
-                            <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
-                            ${renderGroupLocationHtml(g)}
-                          </div>
-                          <button type="button" class="btn btn-sm btn-accent" data-join="${p.id}:${g.id}" ${g.slots_remaining <= 0 ? 'disabled' : ''}>${esc(t(state.lang, 'joinGroup'))}</button>
-                        </div>
-                      `;
-                    }).join('')}
-                  </div>
-                ` : ''}
+                <button type="button" class="deal-summary-pill ${openCount ? 'has-groups' : ''} ${anyJoined ? 'is-joined' : ''}" data-detail="${p.id}">
+                  <span>
+                    ${openCount
+                      ? (anyJoined
+                        ? `${esc(t(state.lang, 'alreadyJoined'))} · ${openCount} ${state.lang === 'am' ? 'ክፍት ቡድን' : (openCount === 1 ? 'open group' : 'open groups')}`
+                        : anyPending
+                          ? `${esc(t(state.lang, 'pendingPaymentBadge'))} · ${openCount} ${state.lang === 'am' ? 'ክፍት ቡድን' : (openCount === 1 ? 'open group' : 'open groups')}`
+                          : `🔥 ${openCount} ${state.lang === 'am' ? 'ክፍት ቡድን' : (openCount === 1 ? 'open group' : 'open groups')} · ${esc(fmtSlotsLeft(minSlots))}`)
+                      : `👥 ${p.target_group_size} ${state.lang === 'am' ? 'ገዢዎች' : 'buyers'} · ${p.group_duration_hours}h ${state.lang === 'am' ? 'ቆይታ' : 'timer'}`}
+                  </span>
+                  <span class="deal-summary-arrow">›</span>
+                </button>
 
                 <div class="card-actions">
-                  <button type="button" class="btn btn-primary" data-start="${p.id}">${esc(t(state.lang, 'startGroup'))}</button>
+                  ${openCount
+                    ? `<button type="button" class="btn btn-primary" data-detail="${p.id}">${state.lang === 'am' ? 'ይመልከቱ እና ይቀላቀሉ' : 'View & Join'}</button>`
+                    : `<button type="button" class="btn btn-primary" data-start="${p.id}">${esc(t(state.lang, 'startGroup'))}</button>`}
                   <button type="button" class="btn btn-outline" data-share="${p.id}" aria-label="Share">${esc(t(state.lang, 'shareBtn'))}</button>
                 </div>
               </div>
@@ -986,6 +1490,10 @@ async function renderShop(root) {
   root.querySelectorAll('[data-start]').forEach((b) => b.addEventListener('click', () => {
     const prod = state.products.find((p) => String(p.id) === b.dataset.start);
     if (prod) openCheckoutDialog(prod, null);
+  }));
+  root.querySelectorAll('[data-view-my-order]').forEach((b) => b.addEventListener('click', () => {
+    state.view = 'orders';
+    renderApp();
   }));
   root.querySelectorAll('[data-join]').forEach((b) => b.addEventListener('click', () => {
     const [pid, gid] = b.dataset.join.split(':');
@@ -1041,7 +1549,8 @@ async function renderGroups(root) {
                 <div style="min-width:0;flex:1">
                   <div class="flex-gap" style="margin-bottom:0.2rem">
                     <span class="mono" style="font-weight:800">${esc(g.code)}</span>
-                    ${urgent ? `<span class="badge badge-warn">🔥 ${esc(t(state.lang, 'almostFull'))}</span>` : ''}
+                    ${g.user_join_status === 'JOINED' ? `<span class="badge badge-ok">${esc(t(state.lang, 'alreadyJoined'))}</span>` : g.user_join_status === 'PENDING_PAYMENT' ? `<span class="badge badge-warn">${esc(t(state.lang, 'pendingPaymentBadge'))}</span>` : ''}
+                    ${urgent && g.user_join_status === 'NONE' ? `<span class="badge badge-warn">🔥 ${esc(t(state.lang, 'almostFull'))}</span>` : ''}
                   </div>
                   <div style="font-weight:700;font-size:0.94rem;line-height:1.25">${esc(title)}</div>
                   <div class="price-row" style="margin-top:0.2rem">
@@ -1056,13 +1565,16 @@ async function renderGroups(root) {
               </div>
               <div>
                 <div class="group-progress-label">
-                  <span><strong>${g.paid_count}/${g.target_size}</strong> · ${g.slots_remaining} ${esc(t(state.lang, 'slotsLeft'))}</span>
+                  <span><strong>${g.paid_count}/${g.target_size}</strong> · ${esc(fmtSlotsLeft(g.slots_remaining))}</span>
                   <span class="countdown" data-expires="${esc(g.expires_at)}">${fmtCountdown(g.expires_at)}</span>
                 </div>
                 <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
               </div>
+              ${renderAvatarStackHtml(g)}
               <div class="card-actions">
-                <button type="button" class="btn btn-primary" data-grp-join="${esc(g.code)}" ${g.slots_remaining <= 0 ? 'disabled' : ''}>${esc(t(state.lang, 'joinGroup'))}</button>
+                ${g.user_join_status && g.user_join_status !== 'NONE'
+                  ? `<button type="button" class="btn btn-outline" data-view-my-order="${g.user_order_id || ''}">${esc(t(state.lang, 'viewMyOrder'))}</button>`
+                  : `<button type="button" class="btn btn-primary" data-grp-join="${esc(g.code)}" ${g.slots_remaining <= 0 ? 'disabled' : ''}>${esc(t(state.lang, 'joinGroup'))}</button>`}
                 <button type="button" class="btn btn-outline" data-grp-share="${esc(g.code)}">${esc(t(state.lang, 'shareBtn'))}</button>
               </div>
             </article>
@@ -1076,6 +1588,13 @@ async function renderGroups(root) {
   root.querySelectorAll('[data-gsort]').forEach((b) => b.addEventListener('click', () => {
     state.groupSort = b.dataset.gsort;
     renderGroups(root);
+  }));
+  root.querySelectorAll('[data-open-members]').forEach((b) => b.addEventListener('click', () => {
+    openGroupMembersDialog(b.dataset.openMembers);
+  }));
+  root.querySelectorAll('[data-view-my-order]').forEach((b) => b.addEventListener('click', () => {
+    state.view = 'orders';
+    renderApp();
   }));
   root.querySelectorAll('[data-grp-join]').forEach((b) => b.addEventListener('click', () => {
     const g = groups.find((x) => x.code === b.dataset.grpJoin);
@@ -1121,6 +1640,7 @@ async function renderOrders(root) {
           <span>Method: ${esc(o.arifpay_payment_method || '—')}</span>
           ${o.arifpay_transaction_id ? `<span class="mono">Receipt: ${esc(o.arifpay_transaction_id)}</span>` : ''}
         </div>
+        ${renderOrderStepper(o.status)}
         ${o.delivery_otp ? `
           <div class="otp-box">
             <div>
@@ -1134,11 +1654,16 @@ async function renderOrders(root) {
           ${o.status === 'PENDING_PAYMENT' ? `<button type="button" class="btn btn-sm btn-primary" data-ver="${o.id}">${esc(t(state.lang, 'verifyPayment'))}</button>` : ''}
           ${o.status === 'PENDING_PAYMENT' && state.publicConfig?.simulator_enabled ? `<button type="button" class="btn btn-sm btn-accent" data-sim="${o.id}">${esc(t(state.lang, 'simulatePay'))}</button>` : ''}
           ${['CONFIRMED_FOR_DISPATCH', 'PICKED_UP', 'OUT_FOR_DELIVERY', 'FAILED_ATTEMPT', 'RETURN_HOLD'].includes(o.status) ? `<button type="button" class="btn btn-sm btn-danger" data-disp="${o.id}">${esc(t(state.lang, 'reportIssue'))}</button>` : ''}
+          <button type="button" class="btn btn-sm btn-outline" data-open-members="${esc(o.group_code)}">👥 ${esc(t(state.lang, 'groupMembers'))} (${o.paid_count}/${o.target_size}${Number(o.group_locked_count || 0) > 0 ? ` · ${o.group_locked_count}⏳` : ''})</button>
           <button type="button" class="btn btn-sm btn-outline" data-rcpt="${o.id}">${esc(t(state.lang, 'receiptBtn'))}</button>
         </div>
       </div>
     `).join('')}
   `;
+
+  root.querySelectorAll('[data-open-members]').forEach((b) => b.addEventListener('click', () => {
+    openGroupMembersDialog(b.dataset.openMembers);
+  }));
 
   root.querySelectorAll('[data-ver]').forEach((b) => b.addEventListener('click', async () => {
     try {
@@ -1209,7 +1734,9 @@ async function renderProfile(root) {
     return;
   }
 
-  const notifRes = await api('/api/notifications').catch(() => ({ notifications: [] }));
+  const notifRes = await api('/api/notifications?limit=20').catch(() => ({ notifications: [], unread_count: 0 }));
+  state.unreadCount = Number(notifRes.unread_count || 0);
+  updateNotifBellUI();
   const u = state.user;
   const initials = (u.full_name || 'U').slice(0, 1).toUpperCase();
   const isPlaceholderPhone = /^\+251000/.test(u.phone || '');
@@ -1264,18 +1791,32 @@ async function renderProfile(root) {
     </div>
 
     <div class="card">
-      <div class="card-header"><h3>🔔 ${esc(t(state.lang, 'notifTitle'))} (${notifRes.notifications.length})</h3></div>
-      ${notifRes.notifications.length === 0 ? `<div class="empty-state" style="padding:1rem">${esc(t(state.lang, 'noNotifs'))}</div>` : notifRes.notifications.map((n) => `
-        <div class="notif-item">
-          <div class="row-between">
-            <span class="notif-title">${esc(n.title)}</span>
-            <span class="badge badge-muted">${esc(n.channel)}</span>
-          </div>
-          <div class="notif-msg">${esc(n.message)}</div>
-        </div>
-      `).join('')}
+      <div class="card-header">
+        <h3>🔔 ${esc(t(state.lang, 'notifTitle'))} (${notifRes.notifications.length})</h3>
+        <button type="button" class="btn btn-sm btn-outline" id="openNotifCenterFromProfile">Open All</button>
+      </div>
+      ${notifRes.notifications.length === 0 ? `<div class="empty-state" style="padding:1rem">${esc(t(state.lang, 'noNotifs'))}</div>` : notifRes.notifications.slice(0, 6).map(renderNotifCardHtml).join('')}
     </div>
   `;
+
+  root.querySelector('#openNotifCenterFromProfile')?.addEventListener('click', openNotificationCenter);
+  root.querySelectorAll('[data-notif-read]').forEach((b) => b.addEventListener('click', async () => {
+    const r = await api(`/api/notifications/${b.dataset.notifRead}/read`, { method: 'POST' });
+    state.unreadCount = Number(r.unread_count || 0);
+    renderProfile(root);
+  }));
+  root.querySelectorAll('[data-notif-del]').forEach((b) => b.addEventListener('click', async () => {
+    const r = await api(`/api/notifications/${b.dataset.notifDel}`, { method: 'DELETE' });
+    state.unreadCount = Number(r.unread_count || 0);
+    renderProfile(root);
+  }));
+  root.querySelectorAll('[data-notif-open]').forEach((b) => b.addEventListener('click', async () => {
+    await api(`/api/notifications/${b.dataset.notifOpen}/read`, { method: 'POST' }).catch(() => {});
+    state.view = b.dataset.viewTarget;
+    if (b.dataset.viewTarget === 'admin' && b.dataset.tabTarget) state.adminTab = b.dataset.tabTarget;
+    await renderApp();
+    refreshUnreadCount();
+  }));
 
   root.querySelector('#profSignOut').addEventListener('click', () => {
     setToken('');
@@ -1322,6 +1863,7 @@ async function renderApp() {
   updateChromeText();
   const root = document.querySelector('#viewRoot');
   const helpers = { toast, openGenericDialog, openAuthDialog, refreshPublicConfig };
+  root.innerHTML = `<div class="loading-wrap"><progress aria-label="Loading" class="loading-spinner"></progress><span>${state.lang === 'am' ? 'በመጫን ላይ…' : 'Loading…'}</span></div>`;
   try {
     if (state.view === 'shop') await renderShop(root);
     else if (state.view === 'groups') await renderGroups(root);
@@ -1366,6 +1908,13 @@ document.querySelectorAll('.lang-toggle button').forEach((btn) => {
   });
 });
 
+document.querySelector('#notifBellBtn')?.addEventListener('click', openNotificationCenter);
+
+// Poll role-based unread notification badge every 15 seconds while signed in
+setInterval(() => {
+  if (state.user) refreshUnreadCount();
+}, 15000);
+
 async function bootstrap() {
   try {
     // Full Telegram Mini-App initialization (theme, haptics, BackButton, initData auth)
@@ -1406,6 +1955,7 @@ async function bootstrap() {
       try {
         const me = await api('/api/auth/me');
         state.user = me.user;
+        await refreshUnreadCount();
       } catch {
         setToken('');
       }
