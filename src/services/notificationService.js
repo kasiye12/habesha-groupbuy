@@ -9,10 +9,11 @@ const SEVERITY_ICON = {
 };
 
 const VALID_CATEGORIES = new Set([
-  'PAYMENT', 'GROUP', 'ORDER', 'DELIVERY', 'DISPUTE', 'APPROVAL', 'PAYOUT', 'REFUND', 'SYSTEM',
+  'PAYMENT', 'GROUP', 'ORDER', 'DELIVERY', 'DISPUTE', 'APPROVAL', 'PAYOUT', 'REFUND',
+  'AFFILIATE', 'REFERRAL', 'COMMISSION', 'SYSTEM',
 ]);
 const VALID_SEVERITIES = new Set(['info', 'success', 'warning', 'urgent']);
-const VALID_ROLES = new Set(['customer', 'vendor', 'rider', 'admin']);
+const VALID_ROLES = new Set(['customer', 'vendor', 'rider', 'admin', 'affiliate']);
 
 function resolvePublicOrigin(settings) {
   if (settings?.notifyUrl && /^https:\/\/.+/i.test(settings.notifyUrl)) {

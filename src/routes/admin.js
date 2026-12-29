@@ -404,7 +404,12 @@ router.get('/admin/vendors', async (_req, res) => {
       `SELECT id, full_name, business_name, phone, email, zone, bank_short_code, bank_account_number,
               vendor_status, created_at,
               (SELECT COUNT(*) FROM products p WHERE p.vendor_id = users.id) AS product_count,
-              (SELECT COALESCE(SUM(net_amount),0) FROM vendor_payouts vp WHERE vp.vendor_id = users.id) AS payout_total
+              (SELECT COALESCE(SUM(net_amount),0) FROM vendor_payouts vp WHERE vp.vendor_id = users.id) AS payout_total,
+              (SELECT a.referral_code FROM affiliate_vendor_referrals avr
+               JOIN affiliates a ON a.id = avr.affiliate_id WHERE avr.vendor_id = users.id LIMIT 1) AS affiliate_code,
+              (SELECT au.full_name FROM affiliate_vendor_referrals avr
+               JOIN affiliates a ON a.id = avr.affiliate_id JOIN users au ON au.id = a.user_id
+               WHERE avr.vendor_id = users.id LIMIT 1) AS affiliate_name
        FROM users WHERE role = 'vendor' ORDER BY id DESC`
     );
     res.json({ vendors: rows });
@@ -441,6 +446,26 @@ router.post('/admin/vendors/:id/status', async (req, res) => {
       entityType: 'user',
       entityId: req.params.id,
     });
+    // Notify referring affiliate worker if this vendor was referred
+    const [[avr]] = await pool.query(
+      `SELECT a.user_id AS affiliate_user_id, u.business_name, u.full_name
+       FROM affiliate_vendor_referrals avr
+       JOIN affiliates a ON a.id = avr.affiliate_id
+       JOIN users u ON u.id = avr.vendor_id
+       WHERE avr.vendor_id = ? LIMIT 1`,
+      [req.params.id]
+    );
+    if (avr?.affiliate_user_id) {
+      await sendNotification({
+        userId: avr.affiliate_user_id,
+        targetRole: 'affiliate',
+        category: 'AFFILIATE',
+        severity: status === 'suspended' ? 'warning' : 'success',
+        title: `Referred Vendor ${status === 'suspended' ? 'Suspended' : 'Active'}`,
+        message: `${avr.business_name || avr.full_name} is now ${status}.`,
+        actionView: 'affiliate',
+      });
+    }
     res.json({ ok: true, vendor_status: status });
   } catch (err) {
     res.status(500).json({ error: err.message });

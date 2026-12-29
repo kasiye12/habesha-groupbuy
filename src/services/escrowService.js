@@ -5,6 +5,7 @@ const { getRuntimeSettings } = require('./settingsService');
 const { logAudit, postJournalEntry } = require('./auditService');
 const { sendNotification, notifyRole } = require('./notificationService');
 const { isValidCoord, inferCoordinates } = require('./geoService');
+const { accrueCommissionsForSettledOrder, reverseCommissionsForOrder } = require('./referralService');
 const arifpay = require('./arifpayClient');
 
 function roundMoney(n) {
@@ -664,7 +665,10 @@ async function verifyDeliveryOtpAndSettle({ orderId, otp, actor, ipAddress = nul
       conn
     );
 
-    return { order, vendor, payoutNonce, vendorNet, commission, delivery };
+    // Automatically calculate & accrue Affiliate + Customer Referral commissions on OTP settlement
+    const commResult = await accrueCommissionsForSettledOrder(conn, { order, actor, ipAddress });
+
+    return { order, vendor, payoutNonce, vendorNet, commission, delivery, commissions: commResult };
   });
 
   if (txResult.otpError) {
@@ -805,6 +809,11 @@ async function verifyDeliveryOtpAndSettle({ orderId, otp, actor, ipAddress = nul
     });
   }
 
+  // Send referral / affiliate commission notifications outside DB lock
+  for (const cn of txResult.commissions?.notifications || []) {
+    try { await sendNotification(cn); } catch (_) {}
+  }
+
   return {
     order_id: order.id,
     order_number: order.order_number,
@@ -815,6 +824,7 @@ async function verifyDeliveryOtpAndSettle({ orderId, otp, actor, ipAddress = nul
     payout_status: payoutStatus,
     payout_simulated: isSimulated,
     payout_message: payoutMessage,
+    commissions_created: txResult.commissions?.created || [],
   };
 }
 
@@ -882,6 +892,7 @@ async function refundOrder({ orderId, reason = 'Group expired unfilled', actor =
     rawResp = { pending: true, reason: gatewayMsg };
   }
 
+  let reversalNotifications = [];
   await withTransaction(async (conn) => {
     const nextStatus = refundOk ? 'REFUNDED' : 'REFUND_FAILED';
     await conn.query(
@@ -911,6 +922,9 @@ async function refundOrder({ orderId, reason = 'Group expired unfilled', actor =
         `UPDATE products SET stock_qty = stock_qty + ? WHERE id = ?`,
         [order.quantity, order.product_id]
       );
+      // Reverse any Affiliate / Customer Referral commissions tied to this refunded order
+      const rev = await reverseCommissionsForOrder(conn, { order, reason, actor, ipAddress });
+      reversalNotifications = rev.notifications || [];
     }
 
     await conn.query(
@@ -968,6 +982,9 @@ async function refundOrder({ orderId, reason = 'Group expired unfilled', actor =
       entityType: 'order',
       entityId: order.id,
     });
+  }
+  for (const rn of reversalNotifications) {
+    try { await sendNotification(rn); } catch (_) {}
   }
 
   return { orderId: order.id, status: refundOk ? 'REFUNDED' : 'REFUND_FAILED', isSimulated, message: gatewayMsg };

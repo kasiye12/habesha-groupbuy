@@ -1,12 +1,14 @@
 CREATE TABLE IF NOT EXISTS users (
   id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-  role ENUM('customer', 'vendor', 'admin', 'rider') NOT NULL DEFAULT 'customer',
+  role ENUM('customer', 'vendor', 'admin', 'rider', 'affiliate') NOT NULL DEFAULT 'customer',
   full_name VARCHAR(150) NOT NULL,
   phone VARCHAR(30) NOT NULL UNIQUE,
   email VARCHAR(160) NULL,
   password_hash VARCHAR(255) NOT NULL,
   telegram_id VARCHAR(64) NULL UNIQUE,
   telegram_username VARCHAR(80) NULL,
+  referral_code VARCHAR(32) NULL UNIQUE,
+  referred_by_user_id BIGINT UNSIGNED NULL,
   language ENUM('am', 'en') NOT NULL DEFAULT 'am',
   zone ENUM('addis_ababa', 'sebeta_hawas') NOT NULL DEFAULT 'addis_ababa',
   address VARCHAR(300) NULL,
@@ -267,7 +269,11 @@ CREATE TABLE IF NOT EXISTS ledger_entries (
     'PLATFORM_REVENUE',
     'VENDOR_PAYABLE',
     'DELIVERY_FEE_REVENUE',
-    'REFUND_CLEARING'
+    'REFUND_CLEARING',
+    'AFFILIATE_COMMISSION_EXPENSE',
+    'AFFILIATE_PAYABLE',
+    'CUSTOMER_REFERRAL_EXPENSE',
+    'CUSTOMER_REFERRAL_PAYABLE'
   ) NOT NULL,
   entry_type ENUM('DEBIT', 'CREDIT') NOT NULL,
   amount DECIMAL(12,2) NOT NULL,
@@ -322,9 +328,9 @@ CREATE TABLE IF NOT EXISTS vendor_payouts (
 CREATE TABLE IF NOT EXISTS notifications (
   id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   user_id BIGINT UNSIGNED NULL,
-  target_role ENUM('customer', 'vendor', 'rider', 'admin') NULL,
+  target_role ENUM('customer', 'vendor', 'rider', 'admin', 'affiliate') NULL,
   channel ENUM('TELEGRAM', 'SMS', 'IN_APP') NOT NULL DEFAULT 'IN_APP',
-  category ENUM('PAYMENT', 'GROUP', 'ORDER', 'DELIVERY', 'DISPUTE', 'APPROVAL', 'PAYOUT', 'REFUND', 'SYSTEM') NOT NULL DEFAULT 'SYSTEM',
+  category ENUM('PAYMENT', 'GROUP', 'ORDER', 'DELIVERY', 'DISPUTE', 'APPROVAL', 'PAYOUT', 'REFUND', 'AFFILIATE', 'REFERRAL', 'COMMISSION', 'SYSTEM') NOT NULL DEFAULT 'SYSTEM',
   severity ENUM('info', 'success', 'warning', 'urgent') NOT NULL DEFAULT 'info',
   title VARCHAR(180) NOT NULL,
   title_am VARCHAR(180) NULL,
@@ -342,4 +348,186 @@ CREATE TABLE IF NOT EXISTS notifications (
   INDEX idx_notif_user (user_id, created_at),
   INDEX idx_notif_user_read (user_id, channel, is_read, id),
   INDEX idx_notif_role (target_role, category, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ============================================================
+-- 5. Affiliate Worker & Customer Referral Management System
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS referral_settings (
+  id TINYINT UNSIGNED NOT NULL PRIMARY KEY,
+  customer_referral_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  customer_commission_percent DECIMAL(5,2) NOT NULL DEFAULT 2.00,
+  customer_commission_duration ENUM('ONE_TIME', 'CONTINUOUS') NOT NULL DEFAULT 'CONTINUOUS',
+  customer_min_commission DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  customer_max_commission DECIMAL(10,2) NULL,
+  customer_min_order_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  affiliate_default_percent DECIMAL(5,2) NOT NULL DEFAULT 5.00,
+  affiliate_default_duration ENUM('ONE_TIME', 'CONTINUOUS', 'AGREEMENT_BASED') NOT NULL DEFAULT 'CONTINUOUS',
+  min_withdrawal_amount DECIMAL(12,2) NOT NULL DEFAULT 100.00,
+  payout_mode ENUM('ADMIN_APPROVED', 'AUTOMATIC') NOT NULL DEFAULT 'ADMIN_APPROVED',
+  require_payment_verified TINYINT(1) NOT NULL DEFAULT 1,
+  effective_from DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_by BIGINT UNSIGNED NULL,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_refset_user FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS affiliates (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  user_id BIGINT UNSIGNED NOT NULL UNIQUE,
+  referral_code VARCHAR(32) NOT NULL UNIQUE,
+  company_note VARCHAR(300) NULL,
+  status ENUM('PENDING', 'ACTIVE', 'SUSPENDED', 'TERMINATED') NOT NULL DEFAULT 'PENDING',
+  commission_rate DECIMAL(5,2) NOT NULL DEFAULT 5.00,
+  commission_duration ENUM('ONE_TIME', 'CONTINUOUS', 'AGREEMENT_BASED') NOT NULL DEFAULT 'CONTINUOUS',
+  payment_condition VARCHAR(255) NOT NULL DEFAULT 'Payable after Delivery OTP confirmation',
+  bank_short_code VARCHAR(32) NULL,
+  bank_account_number VARCHAR(64) NULL,
+  bank_account_name VARCHAR(160) NULL,
+  telebirr_phone VARCHAR(30) NULL,
+  approved_by BIGINT UNSIGNED NULL,
+  approved_at DATETIME NULL,
+  status_note VARCHAR(300) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_aff_user FOREIGN KEY (user_id) REFERENCES users(id),
+  CONSTRAINT fk_aff_approver FOREIGN KEY (approved_by) REFERENCES users(id) ON DELETE SET NULL,
+  INDEX idx_aff_status (status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS affiliate_agreements (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  affiliate_id BIGINT UNSIGNED NOT NULL,
+  agreement_number VARCHAR(40) NOT NULL UNIQUE,
+  title VARCHAR(180) NOT NULL,
+  commission_rate DECIMAL(5,2) NOT NULL,
+  duration_type ENUM('ONE_TIME', 'CONTINUOUS', 'AGREEMENT_BASED') NOT NULL DEFAULT 'CONTINUOUS',
+  starts_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  ends_at DATETIME NULL,
+  payment_condition VARCHAR(255) NOT NULL DEFAULT 'Payable after verified payment & Delivery OTP',
+  terms_text TEXT NULL,
+  status ENUM('ACTIVE', 'EXPIRED', 'TERMINATED', 'SUPERSEDED') NOT NULL DEFAULT 'ACTIVE',
+  created_by BIGINT UNSIGNED NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_agmt_aff FOREIGN KEY (affiliate_id) REFERENCES affiliates(id),
+  CONSTRAINT fk_agmt_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL,
+  INDEX idx_agmt_aff_status (affiliate_id, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS affiliate_vendor_referrals (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  affiliate_id BIGINT UNSIGNED NOT NULL,
+  vendor_id BIGINT UNSIGNED NOT NULL UNIQUE,
+  agreement_id BIGINT UNSIGNED NULL,
+  referral_code_used VARCHAR(32) NOT NULL,
+  status ENUM('ACTIVE', 'PAUSED', 'TERMINATED') NOT NULL DEFAULT 'ACTIVE',
+  note VARCHAR(300) NULL,
+  linked_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_avr_aff FOREIGN KEY (affiliate_id) REFERENCES affiliates(id),
+  CONSTRAINT fk_avr_vendor FOREIGN KEY (vendor_id) REFERENCES users(id),
+  CONSTRAINT fk_avr_agmt FOREIGN KEY (agreement_id) REFERENCES affiliate_agreements(id) ON DELETE SET NULL,
+  INDEX idx_avr_aff_status (affiliate_id, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS customer_referrals (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  referrer_user_id BIGINT UNSIGNED NOT NULL,
+  referred_user_id BIGINT UNSIGNED NOT NULL UNIQUE,
+  referral_code_used VARCHAR(32) NOT NULL,
+  status ENUM('ACTIVE', 'BLOCKED') NOT NULL DEFAULT 'ACTIVE',
+  linked_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_cr_referrer FOREIGN KEY (referrer_user_id) REFERENCES users(id),
+  CONSTRAINT fk_cr_referred FOREIGN KEY (referred_user_id) REFERENCES users(id),
+  INDEX idx_cr_referrer (referrer_user_id, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS commission_transactions (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  order_id BIGINT UNSIGNED NOT NULL,
+  order_number VARCHAR(40) NOT NULL,
+  recipient_type ENUM('AFFILIATE', 'CUSTOMER_REFERRER') NOT NULL,
+  recipient_user_id BIGINT UNSIGNED NOT NULL,
+  affiliate_id BIGINT UNSIGNED NULL,
+  agreement_id BIGINT UNSIGNED NULL,
+  source_vendor_id BIGINT UNSIGNED NULL,
+  source_buyer_id BIGINT UNSIGNED NULL,
+  base_amount DECIMAL(12,2) NOT NULL,
+  rate_percent DECIMAL(5,2) NOT NULL,
+  commission_amount DECIMAL(12,2) NOT NULL,
+  duration_type ENUM('ONE_TIME', 'CONTINUOUS', 'AGREEMENT_BASED') NOT NULL DEFAULT 'CONTINUOUS',
+  status ENUM('PENDING', 'PAYABLE', 'PAID', 'REVERSED') NOT NULL DEFAULT 'PAYABLE',
+  payment_method VARCHAR(64) NULL,
+  payment_transaction_id VARCHAR(120) NULL,
+  is_simulated TINYINT(1) NOT NULL DEFAULT 0,
+  reversed_reason VARCHAR(300) NULL,
+  effective_policy_note VARCHAR(255) NULL,
+  settled_at DATETIME NULL,
+  reversed_at DATETIME NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_comm_order_type (order_id, recipient_type),
+  CONSTRAINT fk_comm_order FOREIGN KEY (order_id) REFERENCES orders(id),
+  CONSTRAINT fk_comm_recipient FOREIGN KEY (recipient_user_id) REFERENCES users(id),
+  CONSTRAINT fk_comm_aff FOREIGN KEY (affiliate_id) REFERENCES affiliates(id) ON DELETE SET NULL,
+  CONSTRAINT fk_comm_agmt FOREIGN KEY (agreement_id) REFERENCES affiliate_agreements(id) ON DELETE SET NULL,
+  INDEX idx_comm_recipient (recipient_type, recipient_user_id, status),
+  INDEX idx_comm_aff (affiliate_id, status),
+  INDEX idx_comm_order (order_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS affiliate_wallets (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  affiliate_id BIGINT UNSIGNED NOT NULL UNIQUE,
+  pending_balance DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  available_balance DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  reserved_for_payout DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  total_earned DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  total_paid DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  total_reversed DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_aw_aff FOREIGN KEY (affiliate_id) REFERENCES affiliates(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS customer_referral_wallets (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  user_id BIGINT UNSIGNED NOT NULL UNIQUE,
+  pending_balance DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  available_balance DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  reserved_for_payout DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  total_earned DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  total_paid DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  total_reversed DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_crw_user FOREIGN KEY (user_id) REFERENCES users(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS commission_payouts (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  payout_number VARCHAR(40) NOT NULL UNIQUE,
+  recipient_type ENUM('AFFILIATE', 'CUSTOMER_REFERRER') NOT NULL,
+  recipient_user_id BIGINT UNSIGNED NOT NULL,
+  affiliate_id BIGINT UNSIGNED NULL,
+  amount DECIMAL(12,2) NOT NULL,
+  bank_short_code VARCHAR(32) NULL,
+  account_number VARCHAR(64) NULL,
+  account_name VARCHAR(160) NULL,
+  telebirr_phone VARCHAR(30) NULL,
+  payout_mode ENUM('ADMIN_APPROVED', 'AUTOMATIC') NOT NULL DEFAULT 'ADMIN_APPROVED',
+  status ENUM('PENDING', 'APPROVED', 'PAID', 'REJECTED', 'FAILED') NOT NULL DEFAULT 'PENDING',
+  gateway_nonce VARCHAR(100) NULL UNIQUE,
+  gateway_status VARCHAR(40) NULL,
+  is_simulated TINYINT(1) NOT NULL DEFAULT 0,
+  admin_note VARCHAR(300) NULL,
+  requested_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  processed_at DATETIME NULL,
+  processed_by BIGINT UNSIGNED NULL,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_cp_user FOREIGN KEY (recipient_user_id) REFERENCES users(id),
+  CONSTRAINT fk_cp_aff FOREIGN KEY (affiliate_id) REFERENCES affiliates(id) ON DELETE SET NULL,
+  CONSTRAINT fk_cp_admin FOREIGN KEY (processed_by) REFERENCES users(id) ON DELETE SET NULL,
+  INDEX idx_cp_status (status, requested_at),
+  INDEX idx_cp_recipient (recipient_type, recipient_user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

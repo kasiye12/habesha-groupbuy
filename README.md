@@ -1,4 +1,4 @@
-# Habesha Group-Buy — Social Group-Buy Escrow Platform
+# Hibret Gebeya (ህብረት ገበያ) — Social Group-Buy Escrow Platform
 
 Social group-buying e-commerce platform for **Addis Ababa & Sebeta Hawas, Ethiopia**, built as a **Telegram Mini-App & responsive bilingual (Amharic / English) Web App** with **ArifPay** (`telebirr`, CBE, M-Pesa, Awash, BOA) escrow holding, Delivery OTP auto-split payouts, automated expiry refunds, creator location distance matching, and role-based notifications.
 

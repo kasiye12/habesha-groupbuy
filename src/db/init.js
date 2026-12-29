@@ -120,6 +120,65 @@ async function initDatabase({ seed = true } = {}) {
       }
     }
 
+    // Idempotent migrations for Section 5: Affiliate Worker & Customer Referral System
+    await conn.query(
+      `ALTER TABLE users MODIFY COLUMN role ENUM('customer', 'vendor', 'admin', 'rider', 'affiliate') NOT NULL DEFAULT 'customer'`
+    );
+    const userRefCols = [
+      ['referral_code', 'VARCHAR(32) NULL UNIQUE AFTER telegram_username'],
+      ['referred_by_user_id', 'BIGINT UNSIGNED NULL AFTER referral_code'],
+    ];
+    for (const [colName, colDef] of userRefCols) {
+      const [exists] = await conn.query(
+        `SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'users' AND COLUMN_NAME = ?`,
+        [config.db.database, colName]
+      );
+      if (exists.length === 0) {
+        await conn.query(`ALTER TABLE users ADD COLUMN ${colName} ${colDef}`);
+      }
+    }
+    await conn.query(
+      `ALTER TABLE ledger_entries MODIFY COLUMN account_code ENUM(
+        'ESCROW_CASH','ESCROW_LIABILITY','PLATFORM_REVENUE','VENDOR_PAYABLE',
+        'DELIVERY_FEE_REVENUE','REFUND_CLEARING',
+        'AFFILIATE_COMMISSION_EXPENSE','AFFILIATE_PAYABLE',
+        'CUSTOMER_REFERRAL_EXPENSE','CUSTOMER_REFERRAL_PAYABLE'
+      ) NOT NULL`
+    );
+    await conn.query(
+      `ALTER TABLE notifications MODIFY COLUMN target_role ENUM('customer', 'vendor', 'rider', 'admin', 'affiliate') NULL`
+    );
+    await conn.query(
+      `ALTER TABLE notifications MODIFY COLUMN category ENUM(
+        'PAYMENT','GROUP','ORDER','DELIVERY','DISPUTE','APPROVAL','PAYOUT','REFUND',
+        'AFFILIATE','REFERRAL','COMMISSION','SYSTEM'
+      ) NOT NULL DEFAULT 'SYSTEM'`
+    );
+
+    // Ensure singleton referral_settings row exists
+    await conn.query(
+      `INSERT IGNORE INTO referral_settings
+       (id, customer_referral_enabled, customer_commission_percent, customer_commission_duration,
+        customer_min_commission, customer_max_commission, customer_min_order_amount,
+        affiliate_default_percent, affiliate_default_duration, min_withdrawal_amount,
+        payout_mode, require_payment_verified, effective_from)
+       VALUES (1, 1, 2.00, 'CONTINUOUS', 0.00, NULL, 0.00, 5.00, 'CONTINUOUS', 100.00, 'ADMIN_APPROVED', 1, NOW())`
+    );
+
+    // Backfill referral_code & wallet for every existing customer
+    const [customersWithoutCode] = await conn.query(
+      `SELECT id FROM users WHERE role = 'customer' AND (referral_code IS NULL OR referral_code = '')`
+    );
+    for (const c of customersWithoutCode) {
+      const code = `CUS-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+      await conn.query(`UPDATE users SET referral_code = ? WHERE id = ? AND referral_code IS NULL`, [code, c.id]);
+      await conn.query(`INSERT IGNORE INTO customer_referral_wallets (user_id) VALUES (?)`, [c.id]);
+    }
+    await conn.query(
+      `INSERT IGNORE INTO customer_referral_wallets (user_id)
+       SELECT id FROM users WHERE role = 'customer'`
+    );
+
     // Install immutability triggers on double-entry ledger & audit logs
     const triggers = [
       {

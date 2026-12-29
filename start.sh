@@ -10,7 +10,7 @@ ADMIN_EMAIL="${ADMIN_EMAIL:-admin@habeshagroupbuy.et}"
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-Admin@2026}"
 CF_LOG="/tmp/cloudflared_hgb.log"
 
-echo "==> Habesha Group-Buy Launcher"
+echo "==> Hibret Gebeya (ህብረት ገበያ) Launcher"
 
 # 1. Start server if not already healthy on PORT
 if curl -sf "http://localhost:${PORT}/api/health" >/dev/null 2>&1; then

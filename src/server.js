@@ -15,6 +15,7 @@ const orderRoutes = require('./routes/orders');
 const paymentRoutes = require('./routes/payments');
 const telegramRoutes = require('./routes/telegram');
 const notificationRoutes = require('./routes/notifications');
+const referralRoutes = require('./routes/referrals');
 const vendorRoutes = require('./routes/vendor');
 const adminRoutes = require('./routes/admin');
 
@@ -73,6 +74,7 @@ app.use('/api', orderRoutes);
 app.use('/api', paymentRoutes);
 app.use('/api', telegramRoutes);
 app.use('/api', notificationRoutes);
+app.use('/api', referralRoutes);
 app.use('/api', vendorRoutes);
 app.use('/api', adminRoutes);
 
@@ -109,9 +111,9 @@ app.get('/', async (req, res, next) => {
     const host = req.headers['x-forwarded-host'] || req.get('host');
     const baseUrl = `${proto}://${host}`;
 
-    let ogTitle = 'Habesha Group-Buy — ሐበሻ ግሩፕ-ባይ';
+    let ogTitle = 'Hibret Gebeya — ህብረት ገበያ';
     let ogDesc = 'Buy together and unlock wholesale prices with ArifPay & telebirr escrow.';
-    let ogImage = `${baseUrl}/uploads/teff_25kg.webp`;
+    let ogImage = `${baseUrl}/assets/hibret-gebeya-logo.png`;
 
     if (groupCode) {
       const [[g]] = await pool.query(
@@ -194,7 +196,7 @@ async function start() {
   sweepTimer.unref();
 
   const server = app.listen(config.port, () => {
-    console.log(`Habesha Group-Buy Platform running at http://localhost:${config.port}`);
+    console.log(`Hibret Gebeya Platform running at http://localhost:${config.port}`);
     console.log('ArifPay API keys are NOT hardcoded — configure them in Admin Settings UI.');
   });
 

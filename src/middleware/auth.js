@@ -21,8 +21,8 @@ async function authenticate(req, res, next) {
   try {
     const decoded = jwt.verify(token, config.jwtSecret);
     const [[user]] = await pool.query(
-      `SELECT id, role, full_name, phone, email, telegram_id, telegram_username, language, zone,
-              address, business_name, bank_short_code, bank_account_number, bank_account_name,
+      `SELECT id, role, full_name, phone, email, telegram_id, telegram_username, referral_code, referred_by_user_id,
+              language, zone, address, business_name, bank_short_code, bank_account_number, bank_account_name,
               telebirr_phone, vendor_status, created_at
        FROM users WHERE id = ?`,
       [decoded.sub]

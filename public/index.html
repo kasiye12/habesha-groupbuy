@@ -4,24 +4,24 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0f5c42" />
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-  <link rel="manifest" href="/manifest.json" />
-  <title>ሐበሻ ግሩፕ-ባይ · Habesha Group-Buy Escrow Platform</title>
+  <link rel="icon" type="image/png" href="/assets/hibret-gebeya-icon-192.png?v=14" />
+  <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png?v=14" />
+  <link rel="manifest" href="/manifest.json?v=14" />
+  <title>ህብረት ገበያ · Hibret Gebeya Escrow Platform</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Ethiopic:wght@400;600;700;800&family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/css/styles.css?v=10" />
+  <link rel="stylesheet" href="/css/styles.css?v=14" />
   <script src="https://telegram.org/js/telegram-web-app.js" defer></script>
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-inner">
-      <button type="button" class="brand" id="brandHomeBtn">
-        <div class="brand-mark">HG</div>
-        <div>
-          <div class="brand-title" id="brandTitleText">ሐበሻ ግሩፕ-ባይ</div>
-          <div class="brand-sub" id="brandSubText">አዲስ አበባ እና ሰበታ ሀዋስ</div>
-        </div>
+      <button type="button" class="brand" id="brandHomeBtn" aria-label="ህብረት ገበያ · Hibret Gebeya Home">
+        <img class="brand-logo" id="brandLogoImg" src="/assets/hibret-gebeya-logo.webp?v=14" alt="ህብረት ገበያ · Hibret Gebeya — Together We Shop, Together We Grow" width="1000" height="338" />
+        <img class="brand-logo-compact" src="/assets/hibret-gebeya-icon.webp?v=14" alt="" aria-hidden="true" width="256" height="256" />
+        <span class="visually-hidden" id="brandTitleText">ህብረት ገበያ</span>
+        <span class="visually-hidden" id="brandSubText">አዲስ አበባ እና ሰበታ ሀዋስ</span>
       </button>
 
       <nav class="nav-tabs" aria-label="Main navigation">
@@ -30,6 +30,7 @@
         <button type="button" class="nav-btn" data-view="orders">ትዕዛዞቼ</button>
         <button type="button" class="nav-btn" data-view="profile">መለያ</button>
         <button type="button" class="nav-btn" data-view="vendor">ሻጭ</button>
+        <button type="button" class="nav-btn" data-view="affiliate">አፊሊዬት</button>
         <button type="button" class="nav-btn" data-view="admin">አድሚን</button>
       </nav>
 
@@ -54,9 +55,12 @@
 
   <footer class="site-footer" aria-label="Platform escrow assurances">
     <div class="site-footer-inner">
-      <div class="footer-brand">
-        <strong>Habesha Group-Buy · ሐበሻ ግሩፕ-ባይ</strong>
-        <span>Addis Ababa &amp; Sebeta Hawas, Ethiopia</span>
+      <div class="footer-brand footer-brand-with-logo">
+        <img class="footer-logo" src="/assets/hibret-gebeya-logo.webp?v=14" alt="ህብረት ገበያ · Hibret Gebeya" loading="lazy" />
+        <div>
+          <strong>Hibret Gebeya · ህብረት ገበያ</strong>
+          <span>Together We Shop · Together We Grow · Addis Ababa &amp; Sebeta Hawas</span>
+        </div>
       </div>
       <div class="footer-badges">
         <span class="trust-pill">🔒 100% Escrow Hold</span>
@@ -134,6 +138,6 @@
 
   <div class="toast-region" id="toastRegion" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js?v=10"></script>
+  <script type="module" src="/js/app.js?v=14"></script>
 </body>
 </html>

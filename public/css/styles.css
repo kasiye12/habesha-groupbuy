@@ -95,6 +95,54 @@ a {
   text-align: start;
 }
 
+.brand-logo {
+  height: 46px;
+  width: auto;
+  display: block;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.brand-logo-compact {
+  display: none;
+  height: 36px;
+  width: 36px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.footer-brand-with-logo {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.footer-logo {
+  height: 42px;
+  width: auto;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+  .brand-logo {
+    height: 36px;
+  }
+}
+
+@media (max-width: 400px) {
+  .brand-logo {
+    display: none;
+  }
+  .brand-logo-compact {
+    display: block;
+  }
+}
+
+body.is-tg-miniapp .brand-logo {
+  height: 34px;
+}
+
 .brand-mark {
   width: 40px;
   height: 40px;
@@ -2358,4 +2406,71 @@ body.is-tg-miniapp .site-footer {
 
 .pd-footer-bar .btn-primary {
   flex: 1;
+}
+
+/* =========================================================
+ * Affiliate Worker & Customer Referral System Styles
+ * ========================================================= */
+.ref-link-card {
+  background: linear-gradient(135deg, #f3faf6 0%, #ffffff 100%);
+  border-color: #b7e2cd;
+}
+
+.ref-code-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-weight: 800;
+  font-size: 0.92rem;
+  color: var(--primary);
+  background: var(--primary-soft);
+  border: 1px solid #a7d8be;
+  padding: 0.25rem 0.7rem;
+  border-radius: 999px;
+}
+
+.calc-preview-box {
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 0.85rem 1rem;
+  margin-block-start: 0.85rem;
+}
+
+.calc-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.6rem;
+  margin-block-start: 0.5rem;
+}
+
+.calc-item {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.55rem 0.7rem;
+}
+
+.calc-item small {
+  display: block;
+  color: var(--text-muted);
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+.calc-item strong {
+  font-size: 1.05rem;
+  color: var(--primary);
+}
+
+.ref-banner {
+  background: var(--primary-soft);
+  border: 1px solid var(--primary);
+  color: var(--primary);
+  border-radius: 10px;
+  padding: 0.55rem 0.75rem;
+  font-size: 0.82rem;
+  font-weight: 700;
+  margin-block-end: 0.75rem;
 }

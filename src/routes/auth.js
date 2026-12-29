@@ -9,6 +9,13 @@ const { logAudit } = require('../services/auditService');
 const { sendNotification, notifyRole } = require('../services/notificationService');
 const { normalizeEthiopianPhone } = require('../services/arifpayClient');
 const { getCachedBotUsername } = require('../services/telegramService');
+const {
+  generateUniqueCode,
+  ensureUserReferralCode,
+  getReferralSettings,
+  linkVendorToAffiliate,
+  linkCustomerReferrer,
+} = require('../services/referralService');
 
 const router = express.Router();
 
@@ -50,27 +57,32 @@ router.get('/config/public', async (_req, res) => {
 
 router.post('/auth/register', authLimiter, async (req, res) => {
   try {
-    const { full_name, phone, email, password, role, zone, address, business_name, language } = req.body || {};
+    const { full_name, phone, email, password, role, zone, address, business_name, language, referral_code, ref } = req.body || {};
     if (!full_name || !phone || !password) {
       return res.status(400).json({ error: 'Full name, phone number, and password are required.' });
     }
     const cleanPhone = `+${normalizeEthiopianPhone(phone)}`;
-    const allowedRole = role === 'vendor' ? 'vendor' : 'customer';
+    const allowedRole = ['vendor', 'affiliate'].includes(role) ? role : 'customer';
     const [existing] = await pool.query('SELECT id FROM users WHERE phone = ?', [cleanPhone]);
     if (existing.length > 0) {
       return res.status(409).json({ error: 'An account with this phone number already exists.' });
     }
 
     const passwordHash = await bcrypt.hash(String(password), 10);
+    const ownRefCode = allowedRole === 'customer'
+      ? await generateUniqueCode('CUS', 'users', 'referral_code')
+      : null;
+
     const [ins] = await pool.query(
-      `INSERT INTO users (role, full_name, phone, email, password_hash, language, zone, address, business_name)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO users (role, full_name, phone, email, password_hash, referral_code, language, zone, address, business_name)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         allowedRole,
         String(full_name).trim(),
         cleanPhone,
         email ? String(email).trim() : null,
         passwordHash,
+        ownRefCode,
         language === 'en' ? 'en' : 'am',
         zone === 'sebeta_hawas' ? 'sebeta_hawas' : 'addis_ababa',
         address ? String(address).trim() : null,
@@ -78,8 +90,41 @@ router.post('/auth/register', authLimiter, async (req, res) => {
       ]
     );
 
+    const refSettings = await getReferralSettings();
+    let affiliateLinked = null;
+    let customerLinked = null;
+    const inboundCode = String(referral_code || ref || '').trim().toUpperCase();
+
+    if (allowedRole === 'customer') {
+      await pool.query('INSERT IGNORE INTO customer_referral_wallets (user_id) VALUES (?)', [ins.insertId]);
+      if (inboundCode) {
+        customerLinked = await linkCustomerReferrer({ newUserId: ins.insertId, referralCode: inboundCode, ipAddress: req.ip });
+      }
+    } else if (allowedRole === 'vendor' && inboundCode) {
+      affiliateLinked = await linkVendorToAffiliate({ vendorId: ins.insertId, affiliateCode: inboundCode, ipAddress: req.ip });
+    } else if (allowedRole === 'affiliate') {
+      const affCode = await generateUniqueCode('AFF', 'affiliates', 'referral_code');
+      const [affIns] = await pool.query(
+        `INSERT INTO affiliates (user_id, referral_code, status, commission_rate, commission_duration, telebirr_phone)
+         VALUES (?, ?, 'PENDING', ?, ?, ?)`,
+        [ins.insertId, affCode, refSettings.affiliate_default_percent, refSettings.affiliate_default_duration, cleanPhone]
+      );
+      await pool.query('INSERT IGNORE INTO affiliate_wallets (affiliate_id) VALUES (?)', [affIns.insertId]);
+      await notifyRole('admin', {
+        category: 'AFFILIATE',
+        severity: 'info',
+        title: 'New Affiliate Worker Application',
+        titleAm: 'አዲስ የአፊሊዬት ሰራተኛ ማመልከቻ',
+        message: `${String(full_name).trim()} (${cleanPhone}) registered as an affiliate worker and awaits approval.`,
+        actionView: 'admin',
+        actionTab: 'affiliates',
+        entityType: 'affiliate',
+        entityId: affIns.insertId,
+      });
+    }
+
     const [[user]] = await pool.query(
-      `SELECT id, role, full_name, phone, email, language, zone, address, business_name, vendor_status FROM users WHERE id = ?`,
+      `SELECT id, role, full_name, phone, email, referral_code, language, zone, address, business_name, vendor_status FROM users WHERE id = ?`,
       [ins.insertId]
     );
     await logAudit({
@@ -89,7 +134,7 @@ router.post('/auth/register', authLimiter, async (req, res) => {
       entityType: 'user',
       entityId: user.id,
       ipAddress: req.ip,
-      details: { role: user.role, phone: user.phone },
+      details: { role: user.role, phone: user.phone, referral_code_used: inboundCode || null },
     });
 
     if (user.role === 'vendor') {
@@ -98,10 +143,38 @@ router.post('/auth/register', authLimiter, async (req, res) => {
         severity: 'info',
         title: 'New Vendor Registered',
         titleAm: 'አዲስ ሻጭ ተመዝግቧል',
-        message: `${user.business_name || user.full_name} (${user.phone}) joined as a vendor.`,
+        message: `${user.business_name || user.full_name} (${user.phone}) joined as a vendor${affiliateLinked ? ` via affiliate ${affiliateLinked.referralCode}` : ''}.`,
         messageAm: `${user.business_name || user.full_name} (${user.phone}) እንደ ሻጭ ተመዝግበዋል።`,
         actionView: 'admin',
         actionTab: 'vendors',
+        entityType: 'user',
+        entityId: user.id,
+      });
+      if (affiliateLinked) {
+        await sendNotification({
+          userId: affiliateLinked.affiliateUserId,
+          targetRole: 'affiliate',
+          category: 'AFFILIATE',
+          severity: 'success',
+          title: 'New Vendor Registered Under Your Link!',
+          titleAm: 'በአገናኝዎ አዲስ ሻጭ ተመዝግቧል!',
+          message: `${user.business_name || user.full_name} registered using your referral code (${affiliateLinked.referralCode}). Pending Admin approval.`,
+          actionView: 'affiliate',
+          entityType: 'user',
+          entityId: user.id,
+        });
+      }
+    }
+    if (customerLinked) {
+      await sendNotification({
+        userId: customerLinked.referrerUserId,
+        targetRole: 'customer',
+        category: 'REFERRAL',
+        severity: 'success',
+        title: 'Friend Joined via Your Referral Link!',
+        titleAm: 'ጓደኛዎ በግብዣ አገናኝዎ ተመዝግቧል!',
+        message: `${user.full_name} joined! You will earn referral commission when they complete an eligible group-buy delivery.`,
+        actionView: 'profile',
         entityType: 'user',
         entityId: user.id,
       });
@@ -111,18 +184,26 @@ router.post('/auth/register', authLimiter, async (req, res) => {
       userId: user.id,
       category: 'SYSTEM',
       severity: 'success',
-      title: 'Welcome to Habesha Group-Buy!',
-      titleAm: 'እንኳን ወደ ሐበሻ ግሩፕ-ባይ በደህና መጡ!',
+      title: 'Welcome to Hibret Gebeya!',
+      titleAm: 'እንኳን ወደ ህብረት ገበያ በደህና መጡ!',
       message: user.role === 'vendor'
         ? 'Your vendor portal is ready. Upload products for Admin approval to start selling.'
-        : 'Join a group buy to save with ArifPay & telebirr escrow protection.',
+        : user.role === 'affiliate'
+          ? 'Your affiliate worker application is submitted. Once approved by Admin, your unique vendor referral link will activate.'
+          : 'Join a group buy to save with ArifPay & telebirr escrow protection, and share your referral link to earn!',
       messageAm: user.role === 'vendor'
         ? 'የሻጭ ፖርታልዎ ዝግጁ ነው። ምርቶችዎን ለአድሚን ማረጋገጫ ያስገቡ።'
-        : 'በቡድን በመግዛት በአሪፍፔይ/ቴሌብር ኤስክሮው ጥበቃ ይቆጥቡ።',
-      actionView: user.role === 'vendor' ? 'vendor' : 'shop',
+        : user.role === 'affiliate'
+          ? 'የአፊሊዬት ማመልከቻዎ ገብቷል። አድሚን ካጸደቀው በኋላ የሻጭ መጋበዣ አገናኝዎ ይነቃል።'
+          : 'በቡድን በመግዛት በአሪፍፔይ/ቴሌብር ኤስክሮው ጥበቃ ይቆጥቡ።',
+      actionView: user.role === 'vendor' ? 'vendor' : user.role === 'affiliate' ? 'affiliate' : 'shop',
     });
 
-    res.status(201).json({ token: signToken(user), user });
+    res.status(201).json({
+      token: signToken(user),
+      user,
+      referral_linked: Boolean(affiliateLinked || customerLinked),
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -244,7 +325,7 @@ router.post('/auth/otp/verify', otpLimiter, async (req, res) => {
 
 router.post('/auth/telegram', async (req, res) => {
   try {
-    const { initData } = req.body || {};
+    const { initData, referral_code } = req.body || {};
     const verification = await validateTelegramInitData(initData);
     if (!verification.valid) {
       return res.status(401).json({ error: verification.reason || 'Telegram authentication failed.' });
@@ -257,11 +338,28 @@ router.post('/auth/telegram', async (req, res) => {
       const fullName = [tg.first_name, tg.last_name].filter(Boolean).join(' ') || `TG User ${tgId.slice(-4)}`;
       const phonePlaceholder = `+251000${tgId.slice(-6).padStart(6, '0')}`;
       const dummyHash = await bcrypt.hash(sha256(tgId + Date.now()), 10);
+      const ownCode = await generateUniqueCode('CUS', 'users', 'referral_code');
       const [ins] = await pool.query(
-        `INSERT INTO users (role, full_name, phone, password_hash, telegram_id, telegram_username, language, zone)
-         VALUES ('customer', ?, ?, ?, ?, ?, ?, 'addis_ababa')`,
-        [fullName, phonePlaceholder, dummyHash, tgId, tg.username || null, tg.language_code === 'en' ? 'en' : 'am']
+        `INSERT INTO users (role, full_name, phone, password_hash, telegram_id, telegram_username, referral_code, language, zone)
+         VALUES ('customer', ?, ?, ?, ?, ?, ?, ?, 'addis_ababa')`,
+        [fullName, phonePlaceholder, dummyHash, tgId, tg.username || null, ownCode, tg.language_code === 'en' ? 'en' : 'am']
       );
+      await pool.query('INSERT IGNORE INTO customer_referral_wallets (user_id) VALUES (?)', [ins.insertId]);
+      const inboundRef = String(referral_code || '').replace(/^ref_/i, '').trim();
+      if (inboundRef) {
+        const linked = await linkCustomerReferrer({ newUserId: ins.insertId, referralCode: inboundRef, ipAddress: req.ip });
+        if (linked) {
+          await sendNotification({
+            userId: linked.referrerUserId,
+            targetRole: 'customer',
+            category: 'REFERRAL',
+            severity: 'success',
+            title: 'Friend Joined via Telegram!',
+            message: `${fullName} joined via your Telegram referral link.`,
+            actionView: 'profile',
+          });
+        }
+      }
       [[user]] = await pool.query('SELECT * FROM users WHERE id = ?', [ins.insertId]);
     }
 
@@ -273,6 +371,9 @@ router.post('/auth/telegram', async (req, res) => {
 });
 
 router.get('/auth/me', authenticate, async (req, res) => {
+  if (req.user.role === 'customer' && !req.user.referral_code) {
+    req.user.referral_code = await ensureUserReferralCode(req.user.id);
+  }
   res.json({ user: req.user });
 });
 

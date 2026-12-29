@@ -1,7 +1,8 @@
-import { api, getToken, setToken } from './api.js?v=10';
-import { t } from './i18n.js?v=10';
-import { renderAdminPanel } from './adminPanel.js?v=10';
-import { renderVendorPanel } from './vendorPanel.js?v=10';
+import { api, getToken, setToken } from './api.js?v=14';
+import { t } from './i18n.js?v=14';
+import { renderAdminPanel } from './adminPanel.js?v=14';
+import { renderVendorPanel } from './vendorPanel.js?v=14';
+import { renderAffiliatePanel } from './affiliatePanel.js?v=14';
 
 const savedLoc = (() => {
   try { return JSON.parse(localStorage.getItem('hgb_user_loc') || 'null'); } catch { return null; }
@@ -20,6 +21,9 @@ const state = {
   categories: [],
   products: [],
   adminTab: 'overview',
+  affTab: 'vendors',
+  pendingRefCode: localStorage.getItem('hgb_ref_code') || '',
+  pendingRefType: localStorage.getItem('hgb_ref_type') || '',
   isTgMiniApp: false,
   unreadCount: 0,
   notifFilter: 'ALL',
@@ -27,10 +31,11 @@ const state = {
 };
 
 const ROLE_NOTIF_CATEGORIES = {
-  customer: ['PAYMENT', 'GROUP', 'ORDER', 'DELIVERY', 'REFUND', 'DISPUTE', 'SYSTEM'],
+  customer: ['PAYMENT', 'GROUP', 'ORDER', 'DELIVERY', 'REFUND', 'DISPUTE', 'REFERRAL', 'COMMISSION', 'SYSTEM'],
   vendor: ['APPROVAL', 'ORDER', 'PAYOUT', 'DISPUTE', 'SYSTEM'],
+  affiliate: ['AFFILIATE', 'COMMISSION', 'PAYOUT', 'SYSTEM'],
   rider: ['DELIVERY', 'DISPUTE', 'SYSTEM'],
-  admin: ['APPROVAL', 'DISPUTE', 'DELIVERY', 'REFUND', 'PAYOUT', 'GROUP', 'SYSTEM'],
+  admin: ['APPROVAL', 'DISPUTE', 'DELIVERY', 'REFUND', 'PAYOUT', 'GROUP', 'AFFILIATE', 'SYSTEM'],
 };
 
 function fmtRelativeTime(dt) {
@@ -624,8 +629,12 @@ function openGenericDialog(title, html) {
 function updateChromeText() {
   document.documentElement.lang = state.lang;
   document.body.classList.toggle('is-tg-miniapp', state.isTgMiniApp);
-  document.querySelector('#brandTitleText').textContent = t(state.lang, 'brandTitle');
-  document.querySelector('#brandSubText').textContent = t(state.lang, 'brandSub');
+  const titleEl = document.querySelector('#brandTitleText');
+  const subEl = document.querySelector('#brandSubText');
+  if (titleEl) titleEl.textContent = t(state.lang, 'brandTitle');
+  if (subEl) subEl.textContent = t(state.lang, 'brandSub');
+  const logoImg = document.querySelector('#brandLogoImg');
+  if (logoImg) logoImg.alt = `${t(state.lang, 'brandTitle')} — Together We Shop, Together We Grow`;
 
   const navMap = {
     shop: 'navShop',
@@ -633,6 +642,7 @@ function updateChromeText() {
     orders: 'navOrders',
     profile: 'navProfile',
     vendor: 'navVendor',
+    affiliate: 'navAffiliate',
     admin: 'navAdmin',
   };
   document.querySelectorAll('.nav-btn').forEach((b) => {
@@ -726,7 +736,7 @@ async function refreshPublicConfig() {
   renderGatewayBanner();
 }
 
-function openAuthDialog(mode = 'login') {
+function openAuthDialog(mode = 'login', opts = {}) {
   const dlg = document.querySelector('#authDialog');
   const body = document.querySelector('#authDialogBody');
   document.querySelector('#authDialogTitle').textContent = mode === 'register' ? 'Create Account / መዝግብ' : mode === 'otp' ? 'Phone OTP Login' : 'Sign In / ግባ';
@@ -836,15 +846,25 @@ function openAuthDialog(mode = 'login') {
       } catch (err) { toast(err.message, 'error'); }
     });
   } else {
+    const preRef = opts.referralCode || state.pendingRefCode || '';
+    const defaultRole = opts.defaultRole || (state.pendingRefType === 'affiliate' ? 'vendor' : 'customer');
     slot.innerHTML = `
+      ${preRef ? `<div class="ref-banner">🎁 ${state.pendingRefType === 'affiliate' ? 'Vendor Affiliate Invitation' : 'Friend Referral'} Code Applied: <span class="mono">${esc(preRef)}</span></div>` : ''}
       <form id="regForm">
         <div class="field"><label for="rName">Full Name *</label><input id="rName" name="full_name" required autocomplete="name" /></div>
         <div class="field"><label for="rPhone">Phone (+251...) *</label><input id="rPhone" name="phone" type="tel" required placeholder="+251911223344" autocomplete="tel" /></div>
         <div class="field"><label for="rRole">Account Type</label>
-          <select id="rRole" name="role"><option value="customer">Customer (Shopper)</option><option value="vendor">Vendor (Wholesaler / Retailer)</option></select>
+          <select id="rRole" name="role">
+            <option value="customer" ${defaultRole === 'customer' ? 'selected' : ''}>Customer (Shopper)</option>
+            <option value="vendor" ${defaultRole === 'vendor' ? 'selected' : ''}>Vendor (Wholesaler / Retailer)</option>
+            <option value="affiliate" ${defaultRole === 'affiliate' ? 'selected' : ''}>Affiliate Worker (Recruit Vendors)</option>
+          </select>
         </div>
         <div class="field"><label for="rZone">Delivery Zone</label>
           <select id="rZone" name="zone"><option value="addis_ababa">Addis Ababa</option><option value="sebeta_hawas">Sebeta Hawas</option></select>
+        </div>
+        <div class="field"><label for="rRef">Referral / Affiliate Code (optional)</label>
+          <input id="rRef" name="referral_code" type="text" value="${esc(preRef)}" placeholder="CUS-XXXXXX or AFF-XXXXXX" />
         </div>
         <div class="field"><label for="rPw">Password *</label><input id="rPw" name="password" type="password" minlength="6" required autocomplete="new-password" /></div>
         <button type="submit" class="btn btn-primary" style="width:100%">Create Account</button>
@@ -859,12 +879,20 @@ function openAuthDialog(mode = 'login') {
           body: {
             full_name: f.full_name.value, phone: f.phone.value, role: f.role.value,
             zone: f.zone.value, password: f.password.value, language: state.lang,
+            referral_code: f.referral_code.value.trim() || null,
           },
         });
         setToken(r.token);
         state.user = r.user;
+        if (r.referral_linked) {
+          localStorage.removeItem('hgb_ref_code');
+          localStorage.removeItem('hgb_ref_type');
+          state.pendingRefCode = '';
+          state.pendingRefType = '';
+        }
         dlg.close();
-        toast('Account created!');
+        if (r.user.role === 'affiliate') state.view = 'affiliate';
+        toast(r.referral_linked ? 'Account created & referral linked!' : 'Account created!');
         renderApp();
       } catch (err) { toast(err.message, 'error'); }
     });
@@ -1790,6 +1818,10 @@ async function renderProfile(root) {
       </form>
     </div>
 
+    <div class="card" id="custReferralCard">
+      <div class="empty-state" style="padding:0.75rem">Loading referrals &amp; commission balance…</div>
+    </div>
+
     <div class="card">
       <div class="card-header">
         <h3>🔔 ${esc(t(state.lang, 'notifTitle'))} (${notifRes.notifications.length})</h3>
@@ -1798,6 +1830,81 @@ async function renderProfile(root) {
       ${notifRes.notifications.length === 0 ? `<div class="empty-state" style="padding:1rem">${esc(t(state.lang, 'noNotifs'))}</div>` : notifRes.notifications.slice(0, 6).map(renderNotifCardHtml).join('')}
     </div>
   `;
+
+  // Async hydrate My Referrals & Commission Balance for Customer Profile
+  if (u.role === 'customer') {
+    api('/api/referrals/me').then((ref) => {
+      const box = root.querySelector('#custReferralCard');
+      if (!box) return;
+      box.innerHTML = `
+        <div class="card-header">
+          <div>
+            <h3>🎁 ${state.lang === 'am' ? 'የእኔ ግብዣ እና ኮሚሽን' : 'My Referral Link & Earnings'}</h3>
+            <span class="ref-code-pill" style="margin-top:0.25rem">${esc(ref.referral_code)}</span>
+          </div>
+          <span class="badge ${ref.settings.enabled ? 'badge-ok' : 'badge-muted'}">
+            ${ref.settings.enabled ? `${ref.settings.commission_percent}% · ${esc(ref.settings.duration)}` : 'Paused by Admin'}
+          </span>
+        </div>
+        <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(130px,1fr))">
+          <div class="kpi-card"><div class="kpi-label">Available</div><div class="kpi-value" style="color:var(--primary)">${fmtMoney(ref.wallet.available_balance)}</div></div>
+          <div class="kpi-card"><div class="kpi-label">Total Earned</div><div class="kpi-value">${fmtMoney(ref.wallet.total_earned)}</div></div>
+          <div class="kpi-card"><div class="kpi-label">Paid Out</div><div class="kpi-value">${fmtMoney(ref.wallet.total_paid)}</div></div>
+          <div class="kpi-card"><div class="kpi-label">Invited Friends</div><div class="kpi-value">${ref.referred_customers.length}</div></div>
+        </div>
+        <div class="field">
+          <label for="custRefWebUrl">Share Link (Web / WhatsApp / TikTok)</label>
+          <div class="flex-gap">
+            <input id="custRefWebUrl" type="text" readonly value="${esc(ref.links.web_url)}" style="flex:1" />
+            <button type="button" class="btn btn-sm btn-primary" id="copyCustRefWeb">Copy</button>
+            <a class="btn btn-sm btn-accent" target="_blank" rel="noopener noreferrer" href="https://wa.me/?text=${encodeURIComponent(`Join Hibret Gebeya with my referral link: ${ref.links.web_url}`)}">WhatsApp</a>
+          </div>
+        </div>
+        ${ref.links.telegram_url ? `
+          <div class="field">
+            <label for="custRefTgUrl">Telegram Referral Link</label>
+            <div class="flex-gap">
+              <input id="custRefTgUrl" type="text" readonly value="${esc(ref.links.telegram_url)}" style="flex:1" />
+              <button type="button" class="btn btn-sm btn-outline" id="copyCustRefTg">Copy</button>
+              <a class="btn btn-sm btn-outline" target="_blank" rel="noopener noreferrer" href="https://t.me/share/url?url=${encodeURIComponent(ref.links.telegram_url)}&text=${encodeURIComponent('Join Hibret Gebeya and save together!')}">Telegram</a>
+            </div>
+          </div>
+        ` : ''}
+        <form id="custWithdrawForm" class="flex-gap" style="margin-block:0.65rem">
+          <input name="amount" type="number" step="0.01" min="${ref.settings.min_withdrawal_amount}" max="${Math.max(ref.settings.min_withdrawal_amount, ref.wallet.available_balance)}" placeholder="Withdraw ETB (min ${ref.settings.min_withdrawal_amount})" style="max-width:220px" required />
+          <button type="submit" class="btn btn-sm btn-primary" ${ref.wallet.available_balance < ref.settings.min_withdrawal_amount ? 'disabled' : ''}>Request Withdrawal</button>
+          <span style="font-size:0.75rem;color:var(--text-muted)">Min ${fmtMoney(ref.settings.min_withdrawal_amount)} · ${esc(ref.settings.payout_mode)}</span>
+        </form>
+        ${ref.referred_customers.length ? `
+          <div class="table-wrapper" style="margin-top:0.5rem"><table>
+            <thead><tr><th>Friend</th><th>Zone</th><th>Completed Orders</th><th>Earned</th></tr></thead>
+            <tbody>${ref.referred_customers.map((f) => `<tr><td>${esc(f.display_name)}</td><td>${esc(f.zone)}</td><td>${f.completed_orders}</td><td><strong>${fmtMoney(f.total_commission_earned)}</strong></td></tr>`).join('')}</tbody>
+          </table></div>
+        ` : `<div style="font-size:0.82rem;color:var(--text-muted)">Share your link above — earn ${ref.settings.commission_percent}% when invited friends complete Delivery OTP orders!</div>`}
+      `;
+      box.querySelector('#copyCustRefWeb')?.addEventListener('click', async () => {
+        await navigator.clipboard?.writeText(ref.links.web_url).catch(() => {});
+        toast('Referral link copied!');
+      });
+      box.querySelector('#copyCustRefTg')?.addEventListener('click', async () => {
+        await navigator.clipboard?.writeText(ref.links.telegram_url).catch(() => {});
+        toast('Telegram referral link copied!');
+      });
+      box.querySelector('#custWithdrawForm')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        try {
+          await api('/api/referrals/withdraw', { method: 'POST', body: { amount: Number(e.target.amount.value) } });
+          toast('Referral withdrawal requested!');
+          renderProfile(root);
+        } catch (err) { toast(err.message, 'error'); }
+      });
+    }).catch(() => {
+      const box = root.querySelector('#custReferralCard');
+      if (box) box.remove();
+    });
+  } else {
+    root.querySelector('#custReferralCard')?.remove();
+  }
 
   root.querySelector('#openNotifCenterFromProfile')?.addEventListener('click', openNotificationCenter);
   root.querySelectorAll('[data-notif-read]').forEach((b) => b.addEventListener('click', async () => {
@@ -1862,7 +1969,7 @@ async function renderProfile(root) {
 async function renderApp() {
   updateChromeText();
   const root = document.querySelector('#viewRoot');
-  const helpers = { toast, openGenericDialog, openAuthDialog, refreshPublicConfig };
+  const helpers = { toast, openGenericDialog, openAuthDialog, refreshPublicConfig, renderApp };
   root.innerHTML = `<div class="loading-wrap"><progress aria-label="Loading" class="loading-spinner"></progress><span>${state.lang === 'am' ? 'በመጫን ላይ…' : 'Loading…'}</span></div>`;
   try {
     if (state.view === 'shop') await renderShop(root);
@@ -1870,6 +1977,7 @@ async function renderApp() {
     else if (state.view === 'orders') await renderOrders(root);
     else if (state.view === 'profile') await renderProfile(root);
     else if (state.view === 'vendor') await renderVendorPanel(root, state, helpers);
+    else if (state.view === 'affiliate') await renderAffiliatePanel(root, state, helpers);
     else if (state.view === 'admin') await renderAdminPanel(root, state, helpers);
   } catch (err) {
     root.innerHTML = `<div class="card empty-state"><p style="color:var(--danger)">${esc(err.message)}</p></div>`;
@@ -1942,7 +2050,11 @@ async function bootstrap() {
       }
       if (tg.initData && !getToken()) {
         try {
-          const r = await api('/api/auth/telegram', { method: 'POST', body: { initData: tg.initData } });
+          const sp = tg.initDataUnsafe?.start_param || '';
+          const r = await api('/api/auth/telegram', {
+            method: 'POST',
+            body: { initData: tg.initData, referral_code: sp.startsWith('ref_') ? sp.slice(4) : null },
+          });
           setToken(r.token);
           state.user = r.user;
         } catch (_) {}
@@ -1963,14 +2075,37 @@ async function bootstrap() {
 
     const params = new URLSearchParams(location.search);
     const startParam = tg?.initDataUnsafe?.start_param || '';
+
+    // Capture incoming Affiliate (?aff=CODE) or Customer Referral (?ref=CODE) links
+    const affCode = params.get('aff') || (startParam.startsWith('aff_') ? startParam.slice(4) : '');
+    const refCode = params.get('ref') || (startParam.startsWith('ref_') ? startParam.slice(4) : '');
+    if (affCode) {
+      state.pendingRefCode = affCode.trim().toUpperCase();
+      state.pendingRefType = 'affiliate';
+      localStorage.setItem('hgb_ref_code', state.pendingRefCode);
+      localStorage.setItem('hgb_ref_type', 'affiliate');
+    } else if (refCode) {
+      state.pendingRefCode = refCode.trim().toUpperCase();
+      state.pendingRefType = 'customer';
+      localStorage.setItem('hgb_ref_code', state.pendingRefCode);
+      localStorage.setItem('hgb_ref_type', 'customer');
+    }
+
     if (params.get('payment') === 'success') {
       toast('Returned from ArifPay checkout! Click Verify Payment to confirm escrow.');
       state.view = 'orders';
-    } else if (['orders', 'groups', 'profile', 'vendor', 'admin'].includes(params.get('view'))) {
+    } else if (['orders', 'groups', 'profile', 'vendor', 'affiliate', 'admin'].includes(params.get('view'))) {
       state.view = params.get('view');
     }
 
     await renderApp();
+
+    if (!state.user && (affCode || refCode)) {
+      openAuthDialog('register', {
+        defaultRole: affCode ? 'vendor' : 'customer',
+        referralCode: affCode || refCode,
+      });
+    }
 
     // Handle deep links: ?group=CODE, ?product=ID, or Telegram start_param (group_CODE / prod_ID)
     const groupCode = params.get('group') || (startParam.startsWith('group_') ? startParam.slice(6) : '');

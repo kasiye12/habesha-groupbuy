@@ -215,6 +215,18 @@ async function handleBotUpdate(update, reqHostUrl = null) {
           }
         } catch (_) {}
       }
+    } else if (launchUrl && payload.startsWith('aff_')) {
+      const code = payload.slice(4).replace(/[^A-Za-z0-9_-]/g, '');
+      if (code) {
+        launchUrl = `${baseUrl}/?aff=${encodeURIComponent(code)}`;
+        extraNote = `\n\n🤝 የሻጭ ምዝገባ ግብዣ (Affiliate Code: ${code})\nRegister as a vendor using this link to join Hibret Gebeya!`;
+      }
+    } else if (launchUrl && payload.startsWith('ref_')) {
+      const code = payload.slice(4).replace(/[^A-Za-z0-9_-]/g, '');
+      if (code) {
+        launchUrl = `${baseUrl}/?ref=${encodeURIComponent(code)}`;
+        extraNote = `\n\n🎁 ከጓደኛዎ የተላከ ግብዣ (Referral Code: ${code})\nJoin & shop together at wholesale escrow-protected prices!`;
+      }
     } else if (launchUrl && payload.startsWith('prod_')) {
       const pid = payload.slice(5).replace(/\D/g, '');
       if (pid) {
@@ -233,8 +245,8 @@ async function handleBotUpdate(update, reqHostUrl = null) {
     }
 
     const welcome =
-      `እንኳን ወደ ሐበሻ ግሩፕ-ባይ በደህና መጡ! 🛍️🛡️\n` +
-      `Welcome to Habesha Group-Buy (Addis Ababa & Sebeta Hawas)!\n\n` +
+      `እንኳን ወደ ህብረት ገበያ በደህና መጡ! 🛍️🛡️\n` +
+      `Welcome to Hibret Gebeya (Addis Ababa & Sebeta Hawas)!\n\n` +
       `• በቡድን ይግዙ — በጅምላ ዋጋ ይቆጥቡ\n` +
       `• ክፍያዎ እስከ Delivery OTP ድረስ በአሪፍፔይ/ቴሌብር ኤስክሮው ይጠበቃል\n` +
       `• ቡድኑ ካልተሞላ በራስ-ሰር ገንዘብዎ ይመለሳል` +
@@ -333,7 +345,7 @@ async function handleBotUpdate(update, reqHostUrl = null) {
   // Default help
   await callTelegramApi('sendMessage', {
     chat_id: chatId,
-    text: 'Commands:\n/start — Open Habesha Group-Buy Mini-App\n/orders — Check your escrow orders\n/phone — Save phone number for telebirr/M-Pesa',
+    text: 'Commands:\n/start — Open Hibret Gebeya Mini-App\n/orders — Check your escrow orders\n/phone — Save phone number for telebirr/M-Pesa',
     reply_markup: baseUrl
       ? { inline_keyboard: [[{ text: '🛍️ Open Mini-App', web_app: { url: baseUrl } }]] }
       : undefined,

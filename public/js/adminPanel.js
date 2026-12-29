@@ -1,4 +1,4 @@
-import { api, downloadFile } from './api.js?v=10';
+import { api, downloadFile } from './api.js?v=14';
 
 function esc(str) {
   return String(str ?? '')
@@ -57,6 +57,10 @@ export async function renderAdminPanel(root, state, helpers) {
         { id: 'notifications', label: 'Broadcast Alerts' },
         { id: 'webhooks', label: 'ArifPay Webhooks' },
         { id: 'vendors', label: 'Vendors' },
+        { id: 'affiliates', label: 'Affiliates' },
+        { id: 'customer_referrals', label: 'Customer Referrals' },
+        { id: 'commission_settings', label: 'Commission Settings' },
+        { id: 'commission_payouts', label: 'Commissions & Payouts' },
       ];
 
   root.innerHTML = `
@@ -92,6 +96,10 @@ export async function renderAdminPanel(root, state, helpers) {
     else if (tab === 'notifications') await renderNotificationsAdmin(target, helpers);
     else if (tab === 'webhooks') await renderWebhooks(target);
     else if (tab === 'vendors') await renderVendors(target, helpers);
+    else if (tab === 'affiliates') await renderAffiliatesAdmin(target, helpers);
+    else if (tab === 'customer_referrals') await renderCustomerReferralsAdmin(target);
+    else if (tab === 'commission_settings') await renderCommissionSettingsAdmin(target, helpers);
+    else if (tab === 'commission_payouts') await renderCommissionPayoutsAdmin(target, helpers);
   } catch (err) {
     target.innerHTML = `<div class="card empty-state"><p style="color:var(--danger)">${esc(err.message)}</p></div>`;
     toast(err.message, 'error');
@@ -879,12 +887,13 @@ async function renderVendors(target, helpers) {
     <div tabindex="0" role="region" aria-label="Vendors list" class="table-wrapper">
       <table>
         <caption>Registered Vendors (${vendors.length})</caption>
-        <thead><tr><th>Business / Owner</th><th>Phone / Zone</th><th>Payout Account</th><th>Products / Payouts</th><th>Status</th><th>Action</th></tr></thead>
+        <thead><tr><th>Business / Owner</th><th>Phone / Zone</th><th>Referred By</th><th>Payout Account</th><th>Products / Payouts</th><th>Status</th><th>Action</th></tr></thead>
         <tbody>
           ${vendors.map((v) => `
             <tr>
               <th data-label="Vendor">${esc(v.business_name || v.full_name)}<div style="font-size:0.75rem;color:var(--text-muted)">${esc(v.full_name)}</div></th>
               <td data-label="Contact">${esc(v.phone)} · ${esc(v.zone)}</td>
+              <td data-label="Affiliate">${v.affiliate_code ? `<span class="badge badge-ok">🤝 ${esc(v.affiliate_name || '')} (${esc(v.affiliate_code)})</span>` : `<span style="color:var(--text-muted);font-size:0.78rem">Direct</span>`}</td>
               <td data-label="Bank" class="mono">${esc(v.bank_short_code || '—')} ${esc(v.bank_account_number || '')}</td>
               <td data-label="Stats">${v.product_count} products · ${fmtMoney(v.payout_total)}</td>
               <td data-label="Status">${statusBadge(v.vendor_status)}</td>
@@ -904,5 +913,512 @@ async function renderVendors(target, helpers) {
     await api(`/api/admin/vendors/${id}/status`, { method: 'POST', body: { status } });
     toast(`Vendor ${status}.`);
     renderVendors(target, helpers);
+  }));
+}
+
+// ============================================================
+// SECTION 5: AFFILIATE WORKER & CUSTOMER REFERRAL ADMIN TABS
+// ============================================================
+async function renderAffiliatesAdmin(target, helpers) {
+  const { toast, openGenericDialog } = helpers;
+  const { affiliates } = await api('/api/admin/affiliates');
+
+  target.innerHTML = `
+    <div class="card">
+      <div class="card-header">
+        <h3>Register &amp; Approve Affiliate Worker</h3>
+        <button type="button" class="btn btn-sm btn-primary" id="toggleAddAffBtn">+ New Affiliate Worker</button>
+      </div>
+      <form id="addAffForm" class="hidden">
+        <div class="form-grid">
+          <div class="field"><label>Full Name *</label><input name="full_name" required /></div>
+          <div class="field"><label>Phone (+251...) *</label><input name="phone" type="tel" required placeholder="+251911223344" /></div>
+          <div class="field"><label>Email</label><input name="email" type="email" /></div>
+          <div class="field"><label>Password *</label><input name="password" type="password" minlength="6" required /></div>
+          <div class="field"><label>Commission Rate (%) *</label><input name="commission_rate" type="number" step="0.1" min="0" max="50" value="5" required /></div>
+          <div class="field"><label>Commission Duration</label>
+            <select name="commission_duration">
+              <option value="CONTINUOUS">CONTINUOUS (Every Sale)</option>
+              <option value="AGREEMENT_BASED">AGREEMENT_BASED (Valid Dates)</option>
+              <option value="ONE_TIME">ONE_TIME (First Sale Only)</option>
+            </select>
+          </div>
+          <div class="field"><label>Agreement Title</label><input name="agreement_title" placeholder="Standard Vendor Recruitment Agreement" /></div>
+          <div class="field"><label>Agreement End Date (optional)</label><input name="agreement_ends_at" type="date" /></div>
+          <div class="field"><label>Account Status</label>
+            <select name="status">
+              <option value="ACTIVE">ACTIVE (Approved immediately)</option>
+              <option value="PENDING">PENDING</option>
+            </select>
+          </div>
+          <div class="field"><label>telebirr Payout Phone</label><input name="telebirr_phone" type="tel" placeholder="+2519..." /></div>
+        </div>
+        <div class="field"><label>Payment Conditions</label><input name="payment_condition" value="Payable after verified payment &amp; Delivery OTP confirmation" /></div>
+        <button type="submit" class="btn btn-primary">Create Affiliate &amp; Generate Agreement</button>
+      </form>
+    </div>
+
+    <div class="table-wrapper" tabindex="0" role="region" aria-label="Affiliate workers list">
+      <table>
+        <caption>Affiliate Workers (${affiliates.length})</caption>
+        <thead><tr><th>Affiliate</th><th>Code &amp; Link</th><th>Rate / Duration</th><th>Agreement</th><th>Vendors / Sales</th><th>Wallet (ETB)</th><th>Status</th><th>Actions</th></tr></thead>
+        <tbody>
+          ${affiliates.length === 0 ? `<tr><td colspan="8" style="text-align:center;color:var(--text-muted)">No affiliate workers registered yet.</td></tr>` : affiliates.map((a) => `
+            <tr>
+              <td><strong>${esc(a.full_name)}</strong><br><small>${esc(a.phone)}</small></td>
+              <td>
+                <span class="mono" style="font-weight:800">${esc(a.referral_code)}</span><br>
+                <button type="button" class="btn btn-sm btn-outline" data-copy-aff="${esc(a.links.web_url)}">Copy Link</button>
+              </td>
+              <td><strong>${Number(a.commission_rate)}%</strong><br><small>${esc(a.commission_duration)}</small></td>
+              <td>${esc(a.active_agreement_number || '—')}${a.active_agreement_ends_at ? `<br><small>Ends ${new Date(a.active_agreement_ends_at).toLocaleDateString()}</small>` : ''}</td>
+              <td>${a.vendor_count} vendors<br><small>${fmtMoney(a.vendor_sales)} sales</small></td>
+              <td>Avail: <strong style="color:var(--primary)">${fmtMoney(a.available_balance)}</strong><br><small>Earned: ${fmtMoney(a.total_earned)} · Paid: ${fmtMoney(a.total_paid)}</small></td>
+              <td>${statusBadge(a.status)}</td>
+              <td>
+                <div class="flex-gap" style="gap:0.25rem">
+                  ${a.status === 'PENDING' ? `<button type="button" class="btn btn-sm btn-primary" data-aff-approve="${a.id}">Approve</button>` : ''}
+                  <button type="button" class="btn btn-sm btn-outline" data-aff-edit="${a.id}">Edit</button>
+                  <button type="button" class="btn btn-sm btn-outline" data-aff-agmt="${a.id}">+ Agreement</button>
+                  <button type="button" class="btn btn-sm btn-outline" data-aff-link="${a.id}">+ Vendor</button>
+                  <button type="button" class="btn btn-sm btn-accent" data-aff-report="${a.id}">Report</button>
+                </div>
+              </td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>
+    </div>
+  `;
+
+  target.querySelector('#toggleAddAffBtn').addEventListener('click', () => {
+    target.querySelector('#addAffForm').classList.toggle('hidden');
+  });
+  target.querySelector('#addAffForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      const r = await api('/api/admin/affiliates', {
+        method: 'POST',
+        body: {
+          full_name: f.full_name.value.trim(),
+          phone: f.phone.value.trim(),
+          email: f.email.value.trim() || null,
+          password: f.password.value,
+          commission_rate: Number(f.commission_rate.value),
+          commission_duration: f.commission_duration.value,
+          agreement_title: f.agreement_title.value.trim() || null,
+          agreement_ends_at: f.agreement_ends_at.value || null,
+          status: f.status.value,
+          telebirr_phone: f.telebirr_phone.value.trim() || null,
+          payment_condition: f.payment_condition.value.trim(),
+        },
+      });
+      toast(`Affiliate created! Code: ${r.affiliate.referral_code}`);
+      renderAffiliatesAdmin(target, helpers);
+    } catch (err) { toast(err.message, 'error'); }
+  });
+
+  target.querySelectorAll('[data-copy-aff]').forEach((b) => b.addEventListener('click', async () => {
+    await navigator.clipboard?.writeText(b.dataset.copyAff).catch(() => {});
+    toast('Affiliate vendor registration link copied!');
+  }));
+
+  target.querySelectorAll('[data-aff-approve]').forEach((b) => b.addEventListener('click', async () => {
+    try {
+      const r = await api(`/api/admin/affiliates/${b.dataset.affApprove}/approve`, { method: 'POST' });
+      toast(r.agreement_created ? `Affiliate approved! Agreement ${r.agreement_created} activated.` : 'Affiliate approved!');
+      renderAffiliatesAdmin(target, helpers);
+    } catch (err) { toast(err.message, 'error'); }
+  }));
+
+  target.querySelectorAll('[data-aff-link]').forEach((b) => b.addEventListener('click', async () => {
+    const aff = affiliates.find((x) => String(x.id) === b.dataset.affLink);
+    if (!aff) return;
+    const { vendors } = await api('/api/admin/vendors');
+    const unlinked = vendors.filter((v) => !v.affiliate_code);
+    openGenericDialog(`Link Vendor to ${aff.full_name}`, unlinked.length === 0
+      ? `<div class="empty-state"><p>All registered vendors are already linked to an affiliate.</p></div>`
+      : `<form id="linkVendorForm">
+          <div class="field"><label>Select Unlinked Vendor</label>
+            <select name="vendor_id" required>
+              ${unlinked.map((v) => `<option value="${v.id}">${esc(v.business_name || v.full_name)} (${esc(v.phone)})</option>`).join('')}
+            </select>
+          </div>
+          <div class="field"><label>Note (optional)</label><input name="note" placeholder="Recruited offline by affiliate" /></div>
+          <button type="submit" class="btn btn-primary" style="width:100%">Link Vendor</button>
+        </form>`);
+    document.querySelector('#linkVendorForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        await api(`/api/admin/affiliates/${aff.id}/link-vendor`, {
+          method: 'POST',
+          body: { vendor_id: Number(e.target.vendor_id.value), note: e.target.note.value.trim() },
+        });
+        document.querySelector('#genericDialog').close();
+        toast('Vendor linked to affiliate!');
+        renderAffiliatesAdmin(target, helpers);
+      } catch (err) { toast(err.message, 'error'); }
+    });
+  }));
+
+  target.querySelectorAll('[data-aff-edit]').forEach((b) => b.addEventListener('click', () => {
+    const aff = affiliates.find((x) => String(x.id) === b.dataset.affEdit);
+    if (!aff) return;
+    openGenericDialog(`Edit Affiliate — ${aff.full_name}`, `
+      <form id="editAffForm">
+        <div class="field"><label>Account Status</label>
+          <select name="status">
+            ${['PENDING', 'ACTIVE', 'SUSPENDED', 'TERMINATED'].map((s) => `<option value="${s}" ${aff.status === s ? 'selected' : ''}>${s}</option>`).join('')}
+          </select>
+        </div>
+        <div class="field"><label>Individual Commission Rate (%)</label><input name="commission_rate" type="number" step="0.1" min="0" max="50" value="${Number(aff.commission_rate)}" required /></div>
+        <div class="field"><label>Commission Duration</label>
+          <select name="commission_duration">
+            ${['CONTINUOUS', 'AGREEMENT_BASED', 'ONE_TIME'].map((d) => `<option value="${d}" ${aff.commission_duration === d ? 'selected' : ''}>${d}</option>`).join('')}
+          </select>
+        </div>
+        <div class="field"><label>Status / Admin Note</label><input name="status_note" value="${esc(aff.status_note || '')}" /></div>
+        <button type="submit" class="btn btn-primary" style="width:100%">Save Changes</button>
+      </form>
+    `);
+    document.querySelector('#editAffForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      await api(`/api/admin/affiliates/${aff.id}`, {
+        method: 'PUT',
+        body: {
+          status: f.status.value,
+          commission_rate: Number(f.commission_rate.value),
+          commission_duration: f.commission_duration.value,
+          status_note: f.status_note.value.trim(),
+        },
+      });
+      document.querySelector('#genericDialog').close();
+      toast('Affiliate updated!');
+      renderAffiliatesAdmin(target, helpers);
+    });
+  }));
+
+  target.querySelectorAll('[data-aff-agmt]').forEach((b) => b.addEventListener('click', () => {
+    const aff = affiliates.find((x) => String(x.id) === b.dataset.affAgmt);
+    if (!aff) return;
+    openGenericDialog(`New Agreement — ${aff.full_name}`, `
+      <form id="newAgmtForm">
+        <div class="field"><label>Title *</label><input name="title" required value="Renewal Agreement — ${esc(aff.full_name)}" /></div>
+        <div class="field"><label>Commission Rate (%) *</label><input name="commission_rate" type="number" step="0.1" min="0" max="50" value="${Number(aff.commission_rate)}" required /></div>
+        <div class="field"><label>Duration Type</label>
+          <select name="duration_type">
+            ${['CONTINUOUS', 'AGREEMENT_BASED', 'ONE_TIME'].map((d) => `<option value="${d}" ${aff.commission_duration === d ? 'selected' : ''}>${d}</option>`).join('')}
+          </select>
+        </div>
+        <div class="field"><label>Ends At (leave empty for open-ended)</label><input name="ends_at" type="date" /></div>
+        <div class="field"><label>Payment Condition</label><input name="payment_condition" value="${esc(aff.payment_condition || 'Payable after Delivery OTP')}" /></div>
+        <div class="field"><label>Terms Text</label><textarea name="terms_text" rows="2"></textarea></div>
+        <button type="submit" class="btn btn-primary" style="width:100%">Create &amp; Activate Agreement</button>
+      </form>
+    `);
+    document.querySelector('#newAgmtForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      const r = await api(`/api/admin/affiliates/${aff.id}/agreements`, {
+        method: 'POST',
+        body: {
+          title: f.title.value.trim(),
+          commission_rate: Number(f.commission_rate.value),
+          duration_type: f.duration_type.value,
+          ends_at: f.ends_at.value || null,
+          payment_condition: f.payment_condition.value.trim(),
+          terms_text: f.terms_text.value.trim(),
+          supersede_active: true,
+        },
+      });
+      document.querySelector('#genericDialog').close();
+      toast(`Agreement ${r.agreement_number} created!`);
+      renderAffiliatesAdmin(target, helpers);
+    });
+  }));
+
+  target.querySelectorAll('[data-aff-report]').forEach((b) => b.addEventListener('click', async () => {
+    const rep = await api(`/api/admin/affiliates/${b.dataset.affReport}/report`);
+    openGenericDialog(`Financial Report — ${rep.affiliate.full_name}`, `
+      <div class="kpi-grid" style="grid-template-columns:repeat(2,1fr)">
+        <div class="kpi-card"><div class="kpi-label">Available</div><div class="kpi-value">${fmtMoney(rep.wallet?.available_balance)}</div></div>
+        <div class="kpi-card"><div class="kpi-label">Total Earned</div><div class="kpi-value">${fmtMoney(rep.wallet?.total_earned)}</div></div>
+        <div class="kpi-card"><div class="kpi-label">Total Paid</div><div class="kpi-value">${fmtMoney(rep.wallet?.total_paid)}</div></div>
+        <div class="kpi-card"><div class="kpi-label">Reversed</div><div class="kpi-value">${fmtMoney(rep.wallet?.total_reversed)}</div></div>
+      </div>
+      <h4 style="margin:0.6rem 0 0.35rem">Referred Vendors (${rep.vendors.length})</h4>
+      <div class="table-wrapper"><table>
+        <thead><tr><th>Vendor</th><th>Orders</th><th>Sales</th><th>Commission</th></tr></thead>
+        <tbody>
+          ${rep.vendors.length ? rep.vendors.map((v) => `<tr><td>${esc(v.business_name || v.full_name)}</td><td>${v.settled_orders}</td><td>${fmtMoney(v.total_sales)}</td><td><strong>${fmtMoney(v.commission_earned)}</strong></td></tr>`).join('') : `<tr><td colspan="4">None yet</td></tr>`}
+        </tbody>
+      </table></div>
+      <h4 style="margin:0.8rem 0 0.35rem">Agreements (${rep.agreements.length})</h4>
+      <ul style="margin:0;padding-left:1.2rem;font-size:0.83rem">
+        ${rep.agreements.map((ag) => `<li><span class="mono">${esc(ag.agreement_number)}</span> — ${Number(ag.commission_rate)}% (${esc(ag.duration_type)}) · ${esc(ag.status)}</li>`).join('')}
+      </ul>
+    `);
+  }));
+}
+
+async function renderCustomerReferralsAdmin(target) {
+  const { summary, referrals } = await api('/api/admin/customer-referrals');
+  target.innerHTML = `
+    <div class="kpi-grid">
+      <div class="kpi-card"><div class="kpi-label">Referral Relationships</div><div class="kpi-value">${summary.total_relationships}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Total Commissions Earned</div><div class="kpi-value">${fmtMoney(summary.total_earned)}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Available Customer Balances</div><div class="kpi-value">${fmtMoney(summary.total_available)}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Total Paid Out</div><div class="kpi-value">${fmtMoney(summary.total_paid)}</div></div>
+    </div>
+    <div class="table-wrapper">
+      <table>
+        <caption>Customer-to-Customer Referrals (${referrals.length})</caption>
+        <thead><tr><th>Referrer</th><th>Referred Customer</th><th>Code</th><th>Orders</th><th>Total Spend</th><th>Commission Earned</th><th>Linked</th></tr></thead>
+        <tbody>
+          ${referrals.length === 0 ? `<tr><td colspan="7" style="text-align:center;color:var(--text-muted)">No customer referrals recorded yet.</td></tr>` : referrals.map((r) => `
+            <tr>
+              <td><strong>${esc(r.referrer_name)}</strong><br><small>${esc(r.referrer_phone)}</small></td>
+              <td><strong>${esc(r.referred_name)}</strong><br><small>${esc(r.referred_phone)}</small></td>
+              <td class="mono">${esc(r.referral_code_used)}</td>
+              <td>${r.settled_orders}</td>
+              <td>${fmtMoney(r.total_spend)}</td>
+              <td style="color:var(--primary);font-weight:800">${fmtMoney(r.commission_earned)}</td>
+              <td>${new Date(r.linked_at).toLocaleDateString()}</td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+async function renderCommissionSettingsAdmin(target, helpers) {
+  const { toast } = helpers;
+  const { settings: s } = await api('/api/admin/referrals/settings');
+
+  target.innerHTML = `
+    <div class="card">
+      <div class="card-header">
+        <h3>Centralized Commission Settings</h3>
+        <span class="badge badge-info">Effective-date policy: future orders only</span>
+      </div>
+      <form id="commSettingsForm">
+        <div class="form-grid">
+          <div class="field">
+            <label><input type="checkbox" name="customer_referral_enabled" ${s.customer_referral_enabled ? 'checked' : ''} /> Enable Customer Referral System</label>
+          </div>
+          <div class="field">
+            <label><input type="checkbox" name="require_payment_verified" ${s.require_payment_verified ? 'checked' : ''} /> Require Verified Payment Before Commission</label>
+          </div>
+          <div class="field">
+            <label for="csCustPct">Customer Referral Commission (%)</label>
+            <input id="csCustPct" name="customer_commission_percent" type="number" step="0.1" min="0" max="50" value="${s.customer_commission_percent}" required />
+          </div>
+          <div class="field">
+            <label for="csCustDur">Customer Commission Duration</label>
+            <select id="csCustDur" name="customer_commission_duration">
+              <option value="CONTINUOUS" ${s.customer_commission_duration === 'CONTINUOUS' ? 'selected' : ''}>CONTINUOUS (Every eligible purchase)</option>
+              <option value="ONE_TIME" ${s.customer_commission_duration === 'ONE_TIME' ? 'selected' : ''}>ONE_TIME (First purchase only)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="csCustMin">Customer Min Commission (ETB)</label>
+            <input id="csCustMin" name="customer_min_commission" type="number" step="0.01" min="0" value="${s.customer_min_commission}" />
+          </div>
+          <div class="field">
+            <label for="csCustMax">Customer Max Commission Cap (ETB, optional)</label>
+            <input id="csCustMax" name="customer_max_commission" type="number" step="0.01" min="0" value="${s.customer_max_commission ?? ''}" placeholder="No limit" />
+          </div>
+          <div class="field">
+            <label for="csMinOrder">Min Order Amount for Referral (ETB)</label>
+            <input id="csMinOrder" name="customer_min_order_amount" type="number" step="0.01" min="0" value="${s.customer_min_order_amount}" />
+          </div>
+          <div class="field">
+            <label for="csAffPct">Default Affiliate Commission (%)</label>
+            <input id="csAffPct" name="affiliate_default_percent" type="number" step="0.1" min="0" max="50" value="${s.affiliate_default_percent}" required />
+          </div>
+          <div class="field">
+            <label for="csAffDur">Default Affiliate Duration</label>
+            <select id="csAffDur" name="affiliate_default_duration">
+              <option value="CONTINUOUS" ${s.affiliate_default_duration === 'CONTINUOUS' ? 'selected' : ''}>CONTINUOUS</option>
+              <option value="AGREEMENT_BASED" ${s.affiliate_default_duration === 'AGREEMENT_BASED' ? 'selected' : ''}>AGREEMENT_BASED</option>
+              <option value="ONE_TIME" ${s.affiliate_default_duration === 'ONE_TIME' ? 'selected' : ''}>ONE_TIME</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="csMinW">Minimum Withdrawal (ETB)</label>
+            <input id="csMinW" name="min_withdrawal_amount" type="number" step="0.01" min="0" value="${s.min_withdrawal_amount}" required />
+          </div>
+          <div class="field">
+            <label for="csPayoutMode">Commission Payout Mode</label>
+            <select id="csPayoutMode" name="payout_mode">
+              <option value="ADMIN_APPROVED" ${s.payout_mode === 'ADMIN_APPROVED' ? 'selected' : ''}>Admin Approved</option>
+              <option value="AUTOMATIC" ${s.payout_mode === 'AUTOMATIC' ? 'selected' : ''}>Automatic Disbursement</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="calc-preview-box">
+          <strong>📊 Live Commission Calculation Example (1,000 ETB Eligible Purchase)</strong>
+          <div class="calc-preview-grid" id="calcPreviewGrid"></div>
+        </div>
+
+        <div style="margin-top:0.9rem">
+          <button type="submit" class="btn btn-primary">Save Commission Settings</button>
+          <span style="margin-inline-start:0.7rem;font-size:0.78rem;color:var(--text-muted)">Previous completed commission transactions are never modified.</span>
+        </div>
+      </form>
+    </div>
+  `;
+
+  const syncPreview = () => {
+    const affPct = Number(target.querySelector('#csAffPct').value || 0);
+    const custPct = Number(target.querySelector('#csCustPct').value || 0);
+    const base = 1000;
+    const affAmt = (base * affPct) / 100;
+    const custAmt = (base * custPct) / 100;
+    target.querySelector('#calcPreviewGrid').innerHTML = `
+      <div class="calc-item"><small>Affiliate Worker (${affPct}%)</small><strong>${fmtMoney(affAmt)}</strong></div>
+      <div class="calc-item"><small>Referring Customer (${custPct}%)</small><strong>${fmtMoney(custAmt)}</strong></div>
+      <div class="calc-item"><small>Total Referral (${(affPct + custPct).toFixed(1)}%)</small><strong>${fmtMoney(affAmt + custAmt)}</strong></div>
+    `;
+  };
+  target.querySelector('#csAffPct').addEventListener('input', syncPreview);
+  target.querySelector('#csCustPct').addEventListener('input', syncPreview);
+  syncPreview();
+
+  target.querySelector('#commSettingsForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    await api('/api/admin/referrals/settings', {
+      method: 'PUT',
+      body: {
+        customer_referral_enabled: f.customer_referral_enabled.checked,
+        require_payment_verified: f.require_payment_verified.checked,
+        customer_commission_percent: Number(f.customer_commission_percent.value),
+        customer_commission_duration: f.customer_commission_duration.value,
+        customer_min_commission: Number(f.customer_min_commission.value || 0),
+        customer_max_commission: f.customer_max_commission.value === '' ? null : Number(f.customer_max_commission.value),
+        customer_min_order_amount: Number(f.customer_min_order_amount.value || 0),
+        affiliate_default_percent: Number(f.affiliate_default_percent.value),
+        affiliate_default_duration: f.affiliate_default_duration.value,
+        min_withdrawal_amount: Number(f.min_withdrawal_amount.value),
+        payout_mode: f.payout_mode.value,
+      },
+    });
+    toast('Centralized commission settings updated!');
+    renderCommissionSettingsAdmin(target, helpers);
+  });
+}
+
+async function renderCommissionPayoutsAdmin(target, helpers) {
+  const { toast } = helpers;
+  const fType = target.dataset.commType || 'ALL';
+  const fStatus = target.dataset.commStatus || 'ALL';
+  const qs = new URLSearchParams();
+  if (fType !== 'ALL') qs.set('recipient_type', fType);
+  if (fStatus !== 'ALL') qs.set('status', fStatus);
+
+  const [payoutRes, commRes] = await Promise.all([
+    api('/api/admin/commission-payouts'),
+    api(`/api/admin/commissions${qs.toString() ? `?${qs.toString()}` : ''}`),
+  ]);
+
+  target.innerHTML = `
+    <div class="card">
+      <div class="card-header">
+        <h3>Withdrawal / Payout Requests (${payoutRes.payouts.length})</h3>
+        <div class="flex-gap">
+          <button type="button" class="btn btn-sm btn-outline" id="expPayoutCsv">Export CSV</button>
+          <button type="button" class="btn btn-sm btn-outline" id="expPayoutXlsx">Export Excel</button>
+        </div>
+      </div>
+      <div class="table-wrapper"><table>
+        <thead><tr><th>Payout #</th><th>Recipient</th><th>Type</th><th>Amount</th><th>Account</th><th>Status</th><th>Action</th></tr></thead>
+        <tbody>
+          ${payoutRes.payouts.length === 0 ? `<tr><td colspan="7" style="text-align:center;color:var(--text-muted)">No payout requests yet.</td></tr>` : payoutRes.payouts.map((p) => `
+            <tr>
+              <td class="mono">${esc(p.payout_number)}</td>
+              <td><strong>${esc(p.recipient_name)}</strong><br><small>${esc(p.recipient_phone)}</small></td>
+              <td>${esc(p.recipient_type)}</td>
+              <td><strong>${fmtMoney(p.amount)}</strong></td>
+              <td>${esc(p.bank_short_code || 'telebirr')} ${esc(p.account_number || p.telebirr_phone || '')}</td>
+              <td>${statusBadge(p.status)}${p.is_simulated ? ' <span class="badge badge-warn">SIM</span>' : ''}</td>
+              <td>
+                ${['PENDING', 'FAILED'].includes(p.status) ? `
+                  <div class="flex-gap" style="gap:0.25rem">
+                    <button type="button" class="btn btn-sm btn-primary" data-cp-act="${p.id}:APPROVE_PAY">Approve &amp; Pay</button>
+                    <button type="button" class="btn btn-sm btn-danger" data-cp-act="${p.id}:REJECT">Reject</button>
+                  </div>
+                ` : `<small>${esc(p.admin_note || '—')}</small>`}
+              </td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table></div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h3>Commission Transactions Ledger (${commRes.commissions.length})</h3>
+        <div class="flex-gap">
+          <select id="commFilterType" style="width:auto;padding:0.35rem 0.5rem;font-size:0.8rem">
+            <option value="ALL" ${fType === 'ALL' ? 'selected' : ''}>All Types</option>
+            <option value="AFFILIATE" ${fType === 'AFFILIATE' ? 'selected' : ''}>Affiliate</option>
+            <option value="CUSTOMER_REFERRER" ${fType === 'CUSTOMER_REFERRER' ? 'selected' : ''}>Customer Referrer</option>
+          </select>
+          <select id="commFilterStatus" style="width:auto;padding:0.35rem 0.5rem;font-size:0.8rem">
+            <option value="ALL" ${fStatus === 'ALL' ? 'selected' : ''}>All Statuses</option>
+            <option value="PAYABLE" ${fStatus === 'PAYABLE' ? 'selected' : ''}>PAYABLE</option>
+            <option value="PAID" ${fStatus === 'PAID' ? 'selected' : ''}>PAID</option>
+            <option value="REVERSED" ${fStatus === 'REVERSED' ? 'selected' : ''}>REVERSED</option>
+          </select>
+          <button type="button" class="btn btn-sm btn-outline" id="expCommCsv">CSV</button>
+          <button type="button" class="btn btn-sm btn-outline" id="expCommXlsx">Excel</button>
+        </div>
+      </div>
+      <div class="table-wrapper"><table>
+        <thead><tr><th>Order</th><th>Recipient</th><th>Type</th><th>Base</th><th>Rate</th><th>Commission</th><th>Duration</th><th>Status</th><th>Date</th></tr></thead>
+        <tbody>
+          ${commRes.commissions.length === 0 ? `<tr><td colspan="9" style="text-align:center;color:var(--text-muted)">No commission transactions generated yet.</td></tr>` : commRes.commissions.map((c) => `
+            <tr>
+              <td class="mono">${esc(c.order_number)}</td>
+              <td><strong>${esc(c.recipient_name)}</strong><br><small>${esc(c.recipient_phone)}</small></td>
+              <td>${esc(c.recipient_type)}</td>
+              <td>${fmtMoney(c.base_amount)}</td>
+              <td>${Number(c.rate_percent)}%</td>
+              <td style="font-weight:800;color:${c.status === 'REVERSED' ? 'var(--danger)' : 'var(--primary)'}">${fmtMoney(c.commission_amount)}</td>
+              <td>${esc(c.duration_type)}</td>
+              <td>${statusBadge(c.status)}${c.reversed_reason ? `<br><small>${esc(c.reversed_reason)}</small>` : ''}</td>
+              <td>${new Date(c.created_at).toLocaleString()}</td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table></div>
+    </div>
+  `;
+
+  target.querySelector('#expPayoutCsv')?.addEventListener('click', () => downloadFile('/api/admin/commission-payouts/export?format=csv', 'commission-payouts.csv'));
+  target.querySelector('#expPayoutXlsx')?.addEventListener('click', () => downloadFile('/api/admin/commission-payouts/export?format=xlsx', 'commission-payouts.xlsx'));
+  target.querySelector('#expCommCsv')?.addEventListener('click', () => downloadFile('/api/admin/commissions/export?format=csv', 'commission-transactions.csv'));
+  target.querySelector('#expCommXlsx')?.addEventListener('click', () => downloadFile('/api/admin/commissions/export?format=xlsx', 'commission-transactions.xlsx'));
+  target.querySelector('#commFilterType')?.addEventListener('change', (e) => {
+    target.dataset.commType = e.target.value;
+    renderCommissionPayoutsAdmin(target, helpers);
+  });
+  target.querySelector('#commFilterStatus')?.addEventListener('change', (e) => {
+    target.dataset.commStatus = e.target.value;
+    renderCommissionPayoutsAdmin(target, helpers);
+  });
+
+  target.querySelectorAll('[data-cp-act]').forEach((b) => b.addEventListener('click', async () => {
+    const [id, action] = b.dataset.cpAct.split(':');
+    try {
+      await api(`/api/admin/commission-payouts/${id}/action`, { method: 'POST', body: { action } });
+      toast(`Payout ${action === 'APPROVE_PAY' ? 'processed' : 'rejected'}!`);
+      renderCommissionPayoutsAdmin(target, helpers);
+    } catch (err) { toast(err.message, 'error'); }
   }));
 }
