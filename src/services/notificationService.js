@@ -95,6 +95,7 @@ async function sendNotification(
     const tgBody = isAm && messageAm ? messageAm : message;
     const origin = resolvePublicOrigin(settings);
 
+    let telegramSent = false;
     if (user.telegram_id && settings.telegramBotToken) {
       const launchUrl = origin && actionView ? `${origin}/?view=${encodeURIComponent(actionView)}` : origin;
       const bodyPayload = {
@@ -113,6 +114,7 @@ async function sendNotification(
           body: JSON.stringify(bodyPayload),
           signal: AbortSignal.timeout(5000),
         });
+        telegramSent = Boolean(res.ok);
         await pool.query(
           `INSERT INTO notifications
            (user_id, target_role, channel, category, severity, title, message, entity_type, entity_id, is_read, status, meta_json)
@@ -134,7 +136,10 @@ async function sendNotification(
           ]
         );
       }
-    } else if (user.phone && !/^\+251000/.test(user.phone) && settings.smsGatewayUrl && settings.smsApiKey) {
+    }
+
+    // Fall back to SMS if Telegram is unlinked OR failed to deliver
+    if (!telegramSent && user.phone && !/^\+251000/.test(user.phone) && settings.smsGatewayUrl && settings.smsApiKey) {
       try {
         const res = await fetch(settings.smsGatewayUrl, {
           method: 'POST',

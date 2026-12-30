@@ -4,7 +4,7 @@ const { encryptSecret, decryptSecret, sha256, generateNumericOtp, generateNonce 
 const { getRuntimeSettings } = require('./settingsService');
 const { logAudit, postJournalEntry } = require('./auditService');
 const { sendNotification, notifyRole } = require('./notificationService');
-const { isValidCoord, inferCoordinates } = require('./geoService');
+const { isValidCoord, inferCoordinates, normalizeZoneLabel, resolveDeliveryFee } = require('./geoService');
 const { accrueCommissionsForSettledOrder, reverseCommissionsForOrder } = require('./referralService');
 const arifpay = require('./arifpayClient');
 
@@ -50,6 +50,8 @@ async function reserveSlotAndCreateOrder({
   groupId = null,
   deliveryZone = 'addis_ababa',
   deliveryAddress = '',
+  deliveryLat = null,
+  deliveryLng = null,
   paymentMethod = 'TELEBIRR_USSD',
   creatorLat = null,
   creatorLng = null,
@@ -57,8 +59,10 @@ async function reserveSlotAndCreateOrder({
   ipAddress = null,
 }) {
   const settings = await getRuntimeSettings();
-  const zone = deliveryZone === 'sebeta_hawas' ? 'sebeta_hawas' : 'addis_ababa';
-  const deliveryFee = zone === 'sebeta_hawas' ? settings.deliveryFeeSebeta : settings.deliveryFeeAddis;
+  const zone = normalizeZoneLabel(deliveryZone, creatorLocationName || deliveryAddress);
+  const effLat = isValidCoord(deliveryLat, deliveryLng) ? Number(deliveryLat) : (isValidCoord(creatorLat, creatorLng) ? Number(creatorLat) : null);
+  const effLng = isValidCoord(deliveryLat, deliveryLng) ? Number(deliveryLng) : (isValidCoord(creatorLat, creatorLng) ? Number(creatorLng) : null);
+  const deliveryFee = resolveDeliveryFee(zone, effLat, effLng, settings);
 
   const result = await withTransaction(async (conn) => {
     const [[product]] = await conn.query(
@@ -160,7 +164,7 @@ async function reserveSlotAndCreateOrder({
       const inferred = inferCoordinates(creatorLocationName || deliveryAddress, zone);
       const finalLat = isValidCoord(creatorLat, creatorLng) ? Number(creatorLat) : inferred.lat;
       const finalLng = isValidCoord(creatorLat, creatorLng) ? Number(creatorLng) : inferred.lng;
-      const finalLocName = String(creatorLocationName || deliveryAddress || inferred.name).trim().slice(0, 160);
+      const finalLocName = String(creatorLocationName || deliveryAddress || inferred.name).trim().slice(0, 200);
       const [ins] = await conn.query(
         `INSERT INTO group_buys
          (code, product_id, creator_id, target_size, paid_count, locked_count, status,
@@ -188,13 +192,13 @@ async function reserveSlotAndCreateOrder({
     const [orderIns] = await conn.query(
       `INSERT INTO orders
        (order_number, group_id, product_id, buyer_id, vendor_id, quantity, unit_price,
-        items_subtotal, delivery_zone, delivery_fee, commission_rate, commission_amount,
+        items_subtotal, delivery_zone, delivery_fee, delivery_lat, delivery_lng, commission_rate, commission_amount,
         vendor_payout_amount, total_amount, delivery_address, status, arifpay_nonce,
         arifpay_payment_method, arifpay_status)
-       VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_PAYMENT', ?, ?, 'PENDING')`,
+       VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_PAYMENT', ?, ?, 'PENDING')`,
       [
         orderNumber, group.id, product.id, userId, product.vendor_id,
-        product.group_price, itemsSubtotal, zone, deliveryFee, commissionRate,
+        product.group_price, itemsSubtotal, zone, deliveryFee, effLat, effLng, commissionRate,
         commissionAmount, vendorPayoutAmount, totalAmount, deliveryAddress || null,
         nonce, paymentMethod,
       ]
@@ -496,19 +500,27 @@ async function markOrderPaidIntoEscrow({
         entityId: group.id,
       });
     } else if (Number(updatedGroup.target_size) - Number(updatedGroup.paid_count) === 1) {
-      notificationsToSend.push({
-        userId: group.creator_id,
-        category: 'GROUP',
-        severity: 'warning',
-        title: 'Only 1 slot left!',
-        titleAm: '1 ቦታ ብቻ ቀረ!',
-        message: `Group ${group.code} for "${product.title_en}" needs 1 more buyer to unlock wholesale price! Share now.`,
-        messageAm: `ቡድን ${group.code} (${product.title_am}) 1 ገዢ ብቻ ይፈልጋል! አሁን ያጋሩ።`,
-        actionView: 'groups',
-        entityType: 'group_buy',
-        entityId: group.id,
-        meta: { groupId: group.id },
-      });
+      // Notify ALL paid buyers in this group (plus creator), not only the creator!
+      const [paidBuyers] = await conn.query(
+        `SELECT DISTINCT buyer_id FROM orders WHERE group_id = ? AND status = 'ESCROW_HELD'`,
+        [group.id]
+      );
+      const notifyIds = [...new Set([group.creator_id, ...paidBuyers.map((b) => b.buyer_id)].filter(Boolean))];
+      for (const uid of notifyIds) {
+        notificationsToSend.push({
+          userId: uid,
+          category: 'GROUP',
+          severity: 'warning',
+          title: 'Only 1 slot left!',
+          titleAm: '1 ቦታ ብቻ ቀረ!',
+          message: `Group ${group.code} for "${product.title_en}" needs 1 more buyer to unlock wholesale price! Share now.`,
+          messageAm: `ቡድን ${group.code} (${product.title_am}) 1 ገዢ ብቻ ይፈልጋል! አሁን ያጋሩ።`,
+          actionView: 'groups',
+          entityType: 'group_buy',
+          entityId: group.id,
+          meta: { groupId: group.id },
+        });
+      }
     }
 
     const [[finalOrder]] = await conn.query('SELECT * FROM orders WHERE id = ?', [order.id]);
@@ -901,9 +913,12 @@ async function refundOrder({ orderId, reason = 'Group expired unfilled', actor =
         arifpay_status = ?,
         dispute_status = IF(dispute_status = 'OPEN', 'RESOLVED_REFUND', dispute_status),
         dispute_resolution = IF(dispute_status = 'OPEN', ?, dispute_resolution),
+        otp_code_hash = IF(? = 'REFUNDED', NULL, otp_code_hash),
+        otp_display_enc = IF(? = 'REFUNDED', NULL, otp_display_enc),
+        otp_locked = IF(? = 'REFUNDED', 0, otp_locked),
         refunded_at = IF(? = 'REFUNDED', NOW(), refunded_at)
        WHERE id = ?`,
-      [nextStatus, refundOk ? 'REFUNDED' : 'REFUND_FAILED', reason, nextStatus, order.id]
+      [nextStatus, refundOk ? 'REFUNDED' : 'REFUND_FAILED', reason, nextStatus, nextStatus, nextStatus, nextStatus, order.id]
     );
 
     if (refundOk) {

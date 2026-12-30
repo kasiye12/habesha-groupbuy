@@ -66,8 +66,8 @@ async function initDatabase({ seed = true } = {}) {
 
     // Idempotent column migration for existing DBs (group creator location + coordinates)
     const groupCols = [
-      ['location_name', 'VARCHAR(160) NULL AFTER status'],
-      ['location_zone', "ENUM('addis_ababa', 'sebeta_hawas') NULL AFTER location_name"],
+      ['location_name', 'VARCHAR(200) NULL AFTER status'],
+      ['location_zone', 'VARCHAR(100) NULL AFTER location_name'],
       ['latitude', 'DECIMAL(10,7) NULL AFTER location_zone'],
       ['longitude', 'DECIMAL(10,7) NULL AFTER latitude'],
     ];
@@ -178,6 +178,41 @@ async function initDatabase({ seed = true } = {}) {
       `INSERT IGNORE INTO customer_referral_wallets (user_id)
        SELECT id FROM users WHERE role = 'customer'`
     );
+
+    // Idempotent migration: remove 2-zone ENUM limits so ANY map location is supported
+    await conn.query(`ALTER TABLE users MODIFY COLUMN zone VARCHAR(100) NOT NULL DEFAULT 'addis_ababa'`);
+    await conn.query(`ALTER TABLE group_buys MODIFY COLUMN location_name VARCHAR(200) NULL`);
+    await conn.query(`ALTER TABLE group_buys MODIFY COLUMN location_zone VARCHAR(100) NULL`);
+    await conn.query(`ALTER TABLE orders MODIFY COLUMN delivery_zone VARCHAR(100) NOT NULL DEFAULT 'addis_ababa'`);
+
+    const userLocCols = [
+      ['location_name', 'VARCHAR(200) NULL AFTER address'],
+      ['latitude', 'DECIMAL(10,7) NULL AFTER location_name'],
+      ['longitude', 'DECIMAL(10,7) NULL AFTER latitude'],
+    ];
+    for (const [colName, colDef] of userLocCols) {
+      const [exists] = await conn.query(
+        `SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'users' AND COLUMN_NAME = ?`,
+        [config.db.database, colName]
+      );
+      if (exists.length === 0) {
+        await conn.query(`ALTER TABLE users ADD COLUMN ${colName} ${colDef}`);
+      }
+    }
+
+    const orderLocCols = [
+      ['delivery_lat', 'DECIMAL(10,7) NULL AFTER delivery_fee'],
+      ['delivery_lng', 'DECIMAL(10,7) NULL AFTER delivery_lat'],
+    ];
+    for (const [colName, colDef] of orderLocCols) {
+      const [exists] = await conn.query(
+        `SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'orders' AND COLUMN_NAME = ?`,
+        [config.db.database, colName]
+      );
+      if (exists.length === 0) {
+        await conn.query(`ALTER TABLE orders ADD COLUMN ${colName} ${colDef}`);
+      }
+    }
 
     // Install immutability triggers on double-entry ledger & audit logs
     const triggers = [

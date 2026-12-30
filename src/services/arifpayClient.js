@@ -103,7 +103,7 @@ function buildCheckoutPayload({ order, product, buyer, settings, lang = 'EN', me
 
   if (Number(order.delivery_fee) > 0) {
     payload.items.push({
-      name: `Delivery (${order.delivery_zone === 'sebeta_hawas' ? 'Sebeta Hawas' : 'Addis Ababa'})`,
+      name: `Delivery (${order.delivery_zone === 'sebeta_hawas' ? 'Sebeta Hawas' : order.delivery_zone === 'addis_ababa' ? 'Addis Ababa' : String(order.delivery_zone || 'Standard').replace(/_/g, ' ')})`,
       quantity: 1,
       price: Number(order.delivery_fee),
       description: 'Zone delivery fee',

@@ -9,6 +9,7 @@ const { logAudit } = require('../services/auditService');
 const { sendNotification, notifyRole } = require('../services/notificationService');
 const { normalizeEthiopianPhone } = require('../services/arifpayClient');
 const { getCachedBotUsername } = require('../services/telegramService');
+const { isValidCoord, normalizeZoneLabel } = require('../services/geoService');
 const {
   generateUniqueCode,
   ensureUserReferralCode,
@@ -84,7 +85,7 @@ router.post('/auth/register', authLimiter, async (req, res) => {
         passwordHash,
         ownRefCode,
         language === 'en' ? 'en' : 'am',
-        zone === 'sebeta_hawas' ? 'sebeta_hawas' : 'addis_ababa',
+        zone ? normalizeZoneLabel(zone) : 'addis_ababa',
         address ? String(address).trim() : null,
         allowedRole === 'vendor' ? (business_name || full_name) : null,
       ]
@@ -380,7 +381,7 @@ router.get('/auth/me', authenticate, async (req, res) => {
 router.put('/auth/profile', authenticate, async (req, res) => {
   try {
     const {
-      full_name, phone, email, language, zone, address,
+      full_name, phone, email, language, zone, address, location_name, latitude, longitude,
       business_name, bank_short_code, bank_account_number, bank_account_name, telebirr_phone,
     } = req.body || {};
 
@@ -393,6 +394,9 @@ router.put('/auth/profile', authenticate, async (req, res) => {
       }
     }
 
+    const safeZone = zone !== undefined && String(zone).trim() ? normalizeZoneLabel(zone, location_name || address) : null;
+    const hasCoords = isValidCoord(latitude, longitude);
+
     await pool.query(
       `UPDATE users SET
         full_name = COALESCE(?, full_name),
@@ -401,6 +405,9 @@ router.put('/auth/profile', authenticate, async (req, res) => {
         language = COALESCE(?, language),
         zone = COALESCE(?, zone),
         address = COALESCE(?, address),
+        location_name = COALESCE(?, location_name),
+        latitude = COALESCE(?, latitude),
+        longitude = COALESCE(?, longitude),
         business_name = COALESCE(?, business_name),
         bank_short_code = COALESCE(?, bank_short_code),
         bank_account_number = COALESCE(?, bank_account_number),
@@ -412,8 +419,11 @@ router.put('/auth/profile', authenticate, async (req, res) => {
         normalizedPhone,
         email !== undefined ? email : null,
         ['am', 'en'].includes(language) ? language : null,
-        ['addis_ababa', 'sebeta_hawas'].includes(zone) ? zone : null,
+        safeZone,
         address !== undefined ? address : null,
+        location_name !== undefined ? String(location_name || '').trim().slice(0, 200) || null : null,
+        hasCoords ? Number(latitude) : null,
+        hasCoords ? Number(longitude) : null,
         business_name !== undefined ? business_name : null,
         bank_short_code !== undefined ? bank_short_code : null,
         bank_account_number !== undefined ? bank_account_number : null,
@@ -424,9 +434,9 @@ router.put('/auth/profile', authenticate, async (req, res) => {
     );
 
     const [[updated]] = await pool.query(
-      `SELECT id, role, full_name, phone, email, telegram_id, telegram_username, language, zone,
-              address, business_name, bank_short_code, bank_account_number, bank_account_name,
-              telebirr_phone, vendor_status
+      `SELECT id, role, full_name, phone, email, telegram_id, telegram_username, referral_code, language, zone,
+              address, location_name, latitude, longitude, business_name, bank_short_code, bank_account_number,
+              bank_account_name, telebirr_phone, vendor_status
        FROM users WHERE id = ?`,
       [req.user.id]
     );

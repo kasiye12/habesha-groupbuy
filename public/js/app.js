@@ -1,8 +1,8 @@
-import { api, getToken, setToken } from './api.js?v=14';
-import { t } from './i18n.js?v=14';
-import { renderAdminPanel } from './adminPanel.js?v=14';
-import { renderVendorPanel } from './vendorPanel.js?v=14';
-import { renderAffiliatePanel } from './affiliatePanel.js?v=14';
+import { api, getToken, setToken } from './api.js?v=18';
+import { t } from './i18n.js?v=18';
+import { renderAdminPanel } from './adminPanel.js?v=18';
+import { renderVendorPanel } from './vendorPanel.js?v=18';
+import { renderAffiliatePanel } from './affiliatePanel.js?v=18';
 
 const savedLoc = (() => {
   try { return JSON.parse(localStorage.getItem('hgb_user_loc') || 'null'); } catch { return null; }
@@ -14,6 +14,7 @@ const state = {
   zone: localStorage.getItem('hgb_zone') || 'addis_ababa',
   userLocation: savedLoc,
   groupSort: 'nearest',
+  groupsViewMode: 'list',
   category: 'all',
   search: '',
   user: null,
@@ -264,7 +265,9 @@ function renderAvatarStackHtml(g, { compact = false } = {}) {
 }
 
 function zoneLabel(z) {
-  return z === 'sebeta_hawas' ? t(state.lang, 'zoneSebeta') : t(state.lang, 'zoneAddis');
+  if (!z || z === 'addis_ababa') return t(state.lang, 'zoneAddis');
+  if (z === 'sebeta_hawas') return t(state.lang, 'zoneSebeta');
+  return String(z).replace(/_/g, ' ');
 }
 
 async function openGroupMembersDialog(groupCode) {
@@ -424,70 +427,238 @@ function saveUserLocation(loc) {
   }
 }
 
-async function openLocationPickerDialog() {
+function attachMapLayers(map) {
+  const streets = window.L.tileLayer(
+    'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+    {
+      maxZoom: 19,
+      attribution: 'Tiles &copy; Esri',
+    }
+  );
+  const satellite = window.L.tileLayer(
+    'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    {
+      maxZoom: 19,
+      attribution: 'Imagery &copy; Esri',
+    }
+  );
+  streets.addTo(map);
+  window.L.control.layers({ '🗺️ Street Map': streets, '🛰️ Satellite': satellite }, null, { position: 'topright' }).addTo(map);
+}
+
+let activePickerMap = null;
+let activeGroupsMap = null;
+
+function openMapLocationPicker({ initialLat, initialLng, initialLabel, initialZone, title, showClear = false, onSelect, onClear } = {}) {
   haptic('light');
-  let presets = [];
-  try {
-    const r = await api('/api/locations/presets');
-    presets = r.locations || [];
-  } catch (_) {}
+  const dlg = document.querySelector('#mapPickerDialog');
+  const body = document.querySelector('#mapPickerDialogBody');
+  document.querySelector('#mapPickerDialogTitle').textContent = title || (state.lang === 'am' ? 'ቦታ በካርታ ይምረጡ (ያልተገደበ)' : 'Pick Any Location on Map (No Limit)');
 
-  openGenericDialog(state.lang === 'am' ? 'ቦታዎን ይምረጡ (ቅርብ ቡድኖችን ለማየት)' : 'Set Your Location (Find Nearest Groups)', `
-    <p style="margin-top:0;font-size:0.86rem;color:var(--text-muted)">
-      ${state.lang === 'am'
-        ? 'ከእርስዎ ቅርብ የሆኑ የቡድን ግዢዎችን እና ርቀታቸውን በኪሎ ሜትር ለማየት GPS ይጠቀሙ ወይም አካባቢዎን ይምረጡ።'
-        : 'Use GPS or pick your neighborhood in Addis Ababa / Sebeta Hawas to see distance to each group creator.'}
-    </p>
-    <div class="flex-gap" style="margin-block-end:0.65rem">
-      <button type="button" class="btn btn-primary" id="lpGpsBtn" style="flex:1">📡 ${esc(t(state.lang, 'useMyGps'))}</button>
-      ${state.userLocation ? `<button type="button" class="btn btn-outline" id="lpClearBtn">Clear</button>` : ''}
-    </div>
-    <div id="lpStatus" style="font-size:0.8rem;color:var(--text-muted)"></div>
-    <div class="loc-presets">
-      ${presets.map((p, idx) => `<button type="button" class="btn btn-sm btn-outline loc-preset-btn" data-preset="${idx}">📍 ${esc(p.name)}</button>`).join('')}
-    </div>
-  `);
+  let selLat = Number.isFinite(Number(initialLat)) && Math.abs(Number(initialLat)) > 0.001
+    ? Number(initialLat)
+    : Number(state.userLocation?.lat || 9.0108);
+  let selLng = Number.isFinite(Number(initialLng)) && Math.abs(Number(initialLng)) > 0.001
+    ? Number(initialLng)
+    : Number(state.userLocation?.lng || 38.7613);
+  let selLabel = initialLabel || state.userLocation?.label || 'Addis Ababa Center';
+  let selZone = initialZone || state.userLocation?.zone || state.zone || 'addis_ababa';
 
-  document.querySelector('#lpGpsBtn')?.addEventListener('click', () => {
-    const st = document.querySelector('#lpStatus');
+  body.innerHTML = `
+    <form class="map-search-row" id="mpSearchForm">
+      <input id="mpSearchInput" type="search" placeholder="${esc(t(state.lang, 'searchAnyPlace'))}" autocomplete="off" />
+      <button type="submit" class="btn btn-primary btn-sm">🔍 Search</button>
+      <button type="button" class="btn btn-outline btn-sm" id="mpGpsBtn" title="Use GPS">📡 GPS</button>
+    </form>
+    <div class="map-search-results" id="mpResults"></div>
+    <div class="map-presets-scroll" id="mpPresets"></div>
+    <div class="map-picker-canvas" id="mpCanvas"></div>
+    <div class="map-picked-card">
+      <div class="form-grid" style="gap:0.5rem">
+        <div class="field" style="margin:0">
+          <label for="mpLabelInput">${state.lang === 'am' ? 'የቦታ ስም / መለያ' : 'Location Name / Landmark'}</label>
+          <input id="mpLabelInput" type="text" value="${esc(selLabel)}" />
+        </div>
+        <div class="field" style="margin:0">
+          <label for="mpZoneInput">${state.lang === 'am' ? 'ከተማ / ዞን (ማንኛውም)' : 'City / Zone (Unlimited)'}</label>
+          <input id="mpZoneInput" type="text" value="${esc(selZone)}" placeholder="e.g. Addis Ababa, Adama, Hawassa..." />
+        </div>
+      </div>
+      <div class="row-between" style="margin-top:0.5rem;font-size:0.78rem;color:var(--text-muted)">
+        <span class="mono" id="mpCoordsText">📍 ${selLat.toFixed(5)}, ${selLng.toFixed(5)}</span>
+        <span>${state.lang === 'am' ? 'ቦታ ለመቀየር ካርታውን ይንኩ ወይም ምልክቱን ይጎትቱ' : 'Click map or drag pin anywhere'}</span>
+      </div>
+    </div>
+    <div class="flex-gap" style="margin-top:0.75rem">
+      <button type="button" class="btn btn-primary" id="mpConfirmBtn" style="flex:1">✅ ${esc(t(state.lang, 'confirmLocation'))}</button>
+      ${showClear ? `<button type="button" class="btn btn-outline" id="mpClearBtn">Clear</button>` : ''}
+    </div>
+  `;
+
+  showModal(dlg);
+
+  const labelInp = body.querySelector('#mpLabelInput');
+  const zoneInp = body.querySelector('#mpZoneInput');
+  const coordsEl = body.querySelector('#mpCoordsText');
+  const resultsEl = body.querySelector('#mpResults');
+
+  const updateFields = (lat, lng, label, zone) => {
+    selLat = Number(Number(lat).toFixed(6));
+    selLng = Number(Number(lng).toFixed(6));
+    coordsEl.textContent = `📍 ${selLat.toFixed(5)}, ${selLng.toFixed(5)}`;
+    if (label !== undefined) { selLabel = label; labelInp.value = label; }
+    if (zone !== undefined) { selZone = zone; zoneInp.value = zone; }
+  };
+
+  let revTimer = null;
+  const reverseLookup = (lat, lng) => {
+    clearTimeout(revTimer);
+    revTimer = setTimeout(async () => {
+      try {
+        const r = await api(`/api/locations/reverse?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`);
+        if (r?.place) {
+          updateFields(r.place.lat, r.place.lng, r.place.name, r.place.zone);
+        }
+      } catch (_) {}
+    }, 280);
+  };
+
+  // Load quick-jump Ethiopian cities & neighborhoods (unlimited beyond these!)
+  api('/api/locations/presets').then(({ locations }) => {
+    const wrap = body.querySelector('#mpPresets');
+    if (!wrap) return;
+    wrap.innerHTML = (locations || []).map((p, idx) =>
+      `<button type="button" class="btn btn-sm btn-outline" data-mp-preset="${idx}">${esc(p.name.split(',')[0])}</button>`
+    ).join('');
+    wrap.querySelectorAll('[data-mp-preset]').forEach((b) => b.addEventListener('click', () => {
+      const p = locations[Number(b.dataset.mpPreset)];
+      if (!p) return;
+      updateFields(p.lat, p.lng, p.name, p.zone);
+      if (activePickerMap) {
+        activePickerMap.setView([p.lat, p.lng], 13);
+        marker.setLatLng([p.lat, p.lng]);
+      }
+    }));
+  }).catch(() => {});
+
+  // Initialize Leaflet interactive map
+  let marker = null;
+  if (activePickerMap) {
+    try { activePickerMap.remove(); } catch (_) {}
+    activePickerMap = null;
+  }
+  if (typeof window.L !== 'undefined') {
+    const canvas = body.querySelector('#mpCanvas');
+    activePickerMap = window.L.map(canvas).setView([selLat, selLng], 13);
+    attachMapLayers(activePickerMap);
+    marker = window.L.marker([selLat, selLng], { draggable: true }).addTo(activePickerMap);
+
+    marker.on('dragend', () => {
+      const ll = marker.getLatLng();
+      updateFields(ll.lat, ll.lng);
+      reverseLookup(ll.lat, ll.lng);
+    });
+    activePickerMap.on('click', (ev) => {
+      marker.setLatLng(ev.latlng);
+      updateFields(ev.latlng.lat, ev.latlng.lng);
+      reverseLookup(ev.latlng.lat, ev.latlng.lng);
+    });
+    setTimeout(() => activePickerMap?.invalidateSize(), 180);
+  } else {
+    body.querySelector('#mpCanvas').innerHTML = `<div class="empty-state">Map library loading… Try searching or GPS above.</div>`;
+  }
+
+  body.querySelector('#mpSearchForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const q = body.querySelector('#mpSearchInput').value.trim();
+    if (!q) return;
+    resultsEl.innerHTML = `<div style="padding:0.4rem 0.6rem;font-size:0.8rem;color:var(--text-muted)">Searching map…</div>`;
+    try {
+      const { results } = await api(`/api/locations/search?q=${encodeURIComponent(q)}`);
+      if (!results?.length) {
+        resultsEl.innerHTML = `<div style="padding:0.4rem 0.6rem;font-size:0.8rem;color:var(--text-muted)">No matches — click anywhere on the map instead!</div>`;
+        return;
+      }
+      resultsEl.innerHTML = results.map((r, i) =>
+        `<button type="button" class="map-search-item" data-mp-res="${i}">📍 <strong>${esc(r.name)}</strong><br><small style="color:var(--text-muted)">${esc(r.display_name)}</small></button>`
+      ).join('');
+      resultsEl.querySelectorAll('[data-mp-res]').forEach((btn) => btn.addEventListener('click', () => {
+        const chosen = results[Number(btn.dataset.mpRes)];
+        resultsEl.innerHTML = '';
+        updateFields(chosen.lat, chosen.lng, chosen.name, chosen.zone);
+        if (activePickerMap && marker) {
+          activePickerMap.setView([chosen.lat, chosen.lng], 14);
+          marker.setLatLng([chosen.lat, chosen.lng]);
+        }
+      }));
+    } catch (err) {
+      resultsEl.innerHTML = `<div style="padding:0.4rem 0.6rem;font-size:0.8rem;color:var(--danger)">${esc(err.message)}</div>`;
+    }
+  });
+
+  body.querySelector('#mpGpsBtn').addEventListener('click', () => {
     if (!navigator.geolocation) {
-      st.textContent = 'GPS not supported on this browser. Please select a neighborhood below.';
+      toast('GPS not supported on this device.', 'warn');
       return;
     }
-    st.textContent = 'Detecting your GPS location…';
+    toast('Detecting GPS location…');
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        saveUserLocation({
-          lat: Number(pos.coords.latitude.toFixed(6)),
-          lng: Number(pos.coords.longitude.toFixed(6)),
-          label: `GPS (${pos.coords.latitude.toFixed(3)}, ${pos.coords.longitude.toFixed(3)})`,
-          source: 'gps',
-        });
-        document.querySelector('#genericDialog')?.close();
-        toast(state.lang === 'am' ? 'ቦታዎ ተገኝቷል! ርቀቶች እየተሰሉ ነው።' : 'Location set! Showing nearest groups.');
-        renderApp();
+        const la = Number(pos.coords.latitude.toFixed(6));
+        const lo = Number(pos.coords.longitude.toFixed(6));
+        updateFields(la, lo, `GPS (${la.toFixed(3)}, ${lo.toFixed(3)})`);
+        if (activePickerMap && marker) {
+          activePickerMap.setView([la, lo], 15);
+          marker.setLatLng([la, lo]);
+        }
+        reverseLookup(la, lo);
       },
-      (err) => {
-        st.textContent = `Could not get GPS (${err.message}). Choose your neighborhood below.`;
-      },
+      (err) => toast(`GPS error: ${err.message}`, 'error'),
       { enableHighAccuracy: true, timeout: 8000 }
     );
   });
 
-  document.querySelector('#lpClearBtn')?.addEventListener('click', () => {
-    saveUserLocation(null);
-    document.querySelector('#genericDialog')?.close();
-    renderApp();
+  body.querySelector('#mpClearBtn')?.addEventListener('click', () => {
+    dlg.close();
+    if (onClear) onClear();
   });
 
-  document.querySelectorAll('[data-preset]').forEach((b) => b.addEventListener('click', () => {
-    const p = presets[Number(b.dataset.preset)];
-    if (!p) return;
-    saveUserLocation({ lat: p.lat, lng: p.lng, label: p.name, zone: p.zone, source: 'preset' });
-    document.querySelector('#genericDialog')?.close();
-    toast(`Location: ${p.name}`);
-    renderApp();
-  }));
+  body.querySelector('#mpConfirmBtn').addEventListener('click', () => {
+    const finalLoc = {
+      lat: selLat,
+      lng: selLng,
+      label: labelInp.value.trim() || `${selLat.toFixed(4)}, ${selLng.toFixed(4)}`,
+      zone: zoneInp.value.trim() || 'addis_ababa',
+      source: 'map',
+    };
+    dlg.close();
+    if (onSelect) onSelect(finalLoc);
+  });
+}
+
+async function openLocationPickerDialog() {
+  openMapLocationPicker({
+    initialLat: state.userLocation?.lat,
+    initialLng: state.userLocation?.lng,
+    initialLabel: state.userLocation?.label,
+    initialZone: state.zone,
+    showClear: Boolean(state.userLocation),
+    onSelect: async (loc) => {
+      saveUserLocation(loc);
+      if (state.user) {
+        api('/api/auth/profile', {
+          method: 'PUT',
+          body: { zone: loc.zone, location_name: loc.label, latitude: loc.lat, longitude: loc.lng },
+        }).then((r) => { if (r?.user) state.user = r.user; }).catch(() => {});
+      }
+      toast(`Location set: ${loc.label}`);
+      renderApp();
+    },
+    onClear: () => {
+      saveUserLocation(null);
+      renderApp();
+    },
+  });
 }
 
 function esc(str) {
@@ -626,9 +797,24 @@ function openGenericDialog(title, html) {
   showModal(dlg);
 }
 
+const ROLE_ALLOWED_VIEWS = {
+  customer: ['shop', 'groups', 'orders', 'profile'],
+  vendor: ['shop', 'groups', 'vendor', 'profile'],
+  affiliate: ['shop', 'groups', 'affiliate', 'profile'],
+  rider: ['admin', 'profile'],
+  admin: ['shop', 'groups', 'orders', 'vendor', 'affiliate', 'admin', 'profile'],
+};
+
+function getAllowedViewsForUser(user) {
+  if (!user) return [];
+  return ROLE_ALLOWED_VIEWS[user.role] || ROLE_ALLOWED_VIEWS.customer;
+}
+
 function updateChromeText() {
   document.documentElement.lang = state.lang;
   document.body.classList.toggle('is-tg-miniapp', state.isTgMiniApp);
+  document.body.classList.toggle('is-guest', !state.user);
+
   const titleEl = document.querySelector('#brandTitleText');
   const subEl = document.querySelector('#brandSubText');
   if (titleEl) titleEl.textContent = t(state.lang, 'brandTitle');
@@ -636,6 +822,7 @@ function updateChromeText() {
   const logoImg = document.querySelector('#brandLogoImg');
   if (logoImg) logoImg.alt = `${t(state.lang, 'brandTitle')} — Together We Shop, Together We Grow`;
 
+  const allowedViews = getAllowedViewsForUser(state.user);
   const navMap = {
     shop: 'navShop',
     groups: 'navGroups',
@@ -645,34 +832,29 @@ function updateChromeText() {
     affiliate: 'navAffiliate',
     admin: 'navAdmin',
   };
+
   document.querySelectorAll('.nav-btn').forEach((b) => {
-    b.textContent = t(state.lang, navMap[b.dataset.view]);
-    if (b.dataset.view === state.view) b.setAttribute('aria-current', 'page');
+    const view = b.dataset.view;
+    const visible = Boolean(state.user) && allowedViews.includes(view);
+    b.classList.toggle('hidden', !visible);
+    b.textContent = t(state.lang, navMap[view]);
+    if (visible && view === state.view) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
   });
+
   document.querySelectorAll('.bottom-nav button').forEach((b) => {
+    const view = b.dataset.view;
+    const visible = Boolean(state.user) && allowedViews.includes(view);
+    b.classList.toggle('hidden', !visible);
     const lbl = b.querySelector('.bn-lbl');
-    if (lbl) lbl.textContent = t(state.lang, navMap[b.dataset.view]);
-    if (b.dataset.view === state.view) b.setAttribute('aria-current', 'page');
+    if (lbl && navMap[view]) lbl.textContent = t(state.lang, navMap[view]);
+    if (visible && view === state.view) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
   });
+
   document.querySelectorAll('.lang-toggle button').forEach((b) => {
     b.setAttribute('aria-pressed', String(b.dataset.lang === state.lang));
   });
-
-  // Inside Telegram Mini-App, show quick role shortcut in bottom nav if user is vendor/admin/rider
-  const bnAdmin = document.querySelector('#bnAdminBtn');
-  if (bnAdmin) {
-    if (state.user?.role === 'vendor') {
-      bnAdmin.dataset.view = 'vendor';
-      bnAdmin.querySelector('span').textContent = '🏪';
-      bnAdmin.querySelector('.bn-lbl').textContent = t(state.lang, 'navVendor');
-    } else {
-      bnAdmin.dataset.view = 'admin';
-      bnAdmin.querySelector('span').textContent = '🛡️';
-      bnAdmin.querySelector('.bn-lbl').textContent = t(state.lang, 'navAdmin');
-    }
-  }
 
   const authArea = document.querySelector('#authArea');
   if (state.user) {
@@ -683,6 +865,7 @@ function updateChromeText() {
     authArea.querySelector('#signOutBtn')?.addEventListener('click', () => {
       setToken('');
       state.user = null;
+      state.view = 'shop';
       state.unreadCount = 0;
       updateNotifBellUI();
       toast(state.lang === 'am' ? 'ወጥተዋል።' : 'Signed out.');
@@ -701,13 +884,21 @@ function updateChromeText() {
 function renderGatewayBanner() {
   const banner = document.querySelector('#gatewayBanner');
   const cfg = state.publicConfig;
-  if (!cfg) { banner.innerHTML = ''; return; }
+  // Do NOT show internal payment gateway / admin settings banners before login
+  if (!cfg || !state.user) {
+    banner.innerHTML = '';
+    return;
+  }
 
+  const isAdmin = state.user.role === 'admin';
   if (!cfg.arifpay_configured && !cfg.simulator_enabled) {
-    const isAdminOrGuest = !state.user || state.user.role === 'admin';
+    if (!isAdmin) {
+      banner.innerHTML = '';
+      return;
+    }
     banner.innerHTML = `<div class="gateway-banner warn">
       <span>⚠️ ${esc(t(state.lang, 'gatewayMissing'))}</span>
-      ${isAdminOrGuest ? `<button type="button" class="btn btn-sm btn-accent" id="bannerSettingsBtn">${esc(t(state.lang, 'openSettings'))}</button>` : ''}
+      <button type="button" class="btn btn-sm btn-accent" id="bannerSettingsBtn">${esc(t(state.lang, 'openSettings'))}</button>
     </div>`;
     banner.querySelector('#bannerSettingsBtn')?.addEventListener('click', () => {
       state.view = 'admin';
@@ -715,6 +906,10 @@ function renderGatewayBanner() {
       renderApp();
     });
   } else if (cfg.simulator_enabled && !cfg.arifpay_configured) {
+    if (!isAdmin) {
+      banner.innerHTML = '';
+      return;
+    }
     banner.innerHTML = `<div class="gateway-banner sim">
       <span>🧪 ${esc(t(state.lang, 'gatewaySim'))}</span>
       <button type="button" class="btn btn-sm btn-outline" id="bannerSettingsBtn">${esc(t(state.lang, 'openSettings'))}</button>
@@ -724,10 +919,12 @@ function renderGatewayBanner() {
       state.adminTab = 'settings';
       renderApp();
     });
-  } else {
+  } else if (isAdmin) {
     banner.innerHTML = `<div class="gateway-banner ok">
       <span>✅ ${esc(t(state.lang, 'gatewayLive'))} (${esc(cfg.arifpay_mode.toUpperCase())}) ${cfg.simulator_enabled ? '· Simulator ON' : ''}</span>
     </div>`;
+  } else {
+    banner.innerHTML = '';
   }
 }
 
@@ -860,8 +1057,8 @@ function openAuthDialog(mode = 'login', opts = {}) {
             <option value="affiliate" ${defaultRole === 'affiliate' ? 'selected' : ''}>Affiliate Worker (Recruit Vendors)</option>
           </select>
         </div>
-        <div class="field"><label for="rZone">Delivery Zone</label>
-          <select id="rZone" name="zone"><option value="addis_ababa">Addis Ababa</option><option value="sebeta_hawas">Sebeta Hawas</option></select>
+        <div class="field"><label for="rZone">City / Location Zone</label>
+          <input id="rZone" name="zone" type="text" value="addis_ababa" placeholder="e.g. Addis Ababa, Sebeta, Adama, Hawassa..." />
         </div>
         <div class="field"><label for="rRef">Referral / Affiliate Code (optional)</label>
           <input id="rRef" name="referral_code" type="text" value="${esc(preRef)}" placeholder="CUS-XXXXXX or AFF-XXXXXX" />
@@ -1159,7 +1356,17 @@ function openCheckoutDialog(product, group = null) {
   const title = state.lang === 'am' ? product.title_am : product.title_en;
   const needsRealPhone = /^\+251000/.test(state.user.phone || '');
 
-  const feeForZone = (z) => Number(cfg.delivery_fees?.[z] ?? (z === 'sebeta_hawas' ? 95 : 60));
+  const feeForZone = (z) => {
+    const low = String(z || '').toLowerCase();
+    if (low === 'addis_ababa' || low.includes('addis')) return Number(cfg.delivery_fees?.addis_ababa ?? 60);
+    if (low === 'sebeta_hawas' || low.includes('sebeta') || low.includes('alem gena')) return Number(cfg.delivery_fees?.sebeta_hawas ?? 95);
+    return Number(cfg.delivery_fees?.sebeta_hawas ?? 95);
+  };
+  let pickedDeliveryLoc = state.userLocation
+    ? { ...state.userLocation }
+    : (Number.isFinite(Number(state.user.latitude)) && Math.abs(Number(state.user.latitude)) > 0.001
+      ? { lat: Number(state.user.latitude), lng: Number(state.user.longitude), label: state.user.location_name || state.user.address || zoneLabel(state.user.zone), zone: state.user.zone }
+      : null);
 
   body.innerHTML = `
     <form id="checkoutForm">
@@ -1182,25 +1389,25 @@ function openCheckoutDialog(product, group = null) {
       ` : ''}
 
       <div class="field">
-        <label for="coZone">Delivery Zone</label>
-        <select id="coZone" name="delivery_zone">
-          <option value="addis_ababa" ${state.zone === 'addis_ababa' ? 'selected' : ''}>Addis Ababa (+${fmtMoney(feeForZone('addis_ababa'))})</option>
-          <option value="sebeta_hawas" ${state.zone === 'sebeta_hawas' ? 'selected' : ''}>Sebeta Hawas (+${fmtMoney(feeForZone('sebeta_hawas'))})</option>
-        </select>
+        <label for="coZone">Delivery City / Zone (Unlimited via Map)</label>
+        <div class="flex-gap">
+          <input id="coZone" name="delivery_zone" type="text" required value="${esc(pickedDeliveryLoc?.zone || state.zone || 'addis_ababa')}" placeholder="e.g. Addis Ababa, Adama, Hawassa..." style="flex:1" />
+          <button type="button" class="btn btn-sm btn-accent" id="coPickMapBtn">🗺️ ${esc(t(state.lang, 'pickOnMap'))}</button>
+        </div>
       </div>
       <div class="field">
         <label for="coAddr">Delivery Address / Landmark *</label>
-        <input id="coAddr" name="delivery_address" type="text" required value="${esc(state.user.address || '')}" placeholder="e.g. Bole Medhanialem, near Edna Mall" />
+        <input id="coAddr" name="delivery_address" type="text" required value="${esc(pickedDeliveryLoc?.label || state.user.address || '')}" placeholder="Pick on map or enter street/landmark" />
       </div>
 
       ${!group ? `
         <div class="field" style="background:var(--primary-soft);padding:0.65rem 0.75rem;border-radius:10px">
           <div class="row-between">
             <span style="font-size:0.79rem;font-weight:700;color:var(--primary)">📍 ${esc(t(state.lang, 'shareGpsHint'))}</span>
-            <button type="button" class="btn btn-sm btn-outline" id="coGpsBtn">${state.userLocation?.source === 'gps' ? `✅ ${esc(t(state.lang, 'gpsReady'))}` : esc(t(state.lang, 'useMyGps'))}</button>
+            <button type="button" class="btn btn-sm btn-outline" id="coGpsBtn">${pickedDeliveryLoc ? `✅ ${esc(t(state.lang, 'gpsReady'))}` : esc(t(state.lang, 'useMyGps'))}</button>
           </div>
           <div id="coGpsNote" style="font-size:0.74rem;color:var(--text-muted);margin-top:0.25rem">
-            ${state.userLocation ? `Using: ${esc(state.userLocation.label)}` : 'Or inferred from your Delivery Address / Zone.'}
+            ${pickedDeliveryLoc ? `Pinned: ${esc(pickedDeliveryLoc.label)} (${Number(pickedDeliveryLoc.lat).toFixed(4)}, ${Number(pickedDeliveryLoc.lng).toFixed(4)})` : 'Tap Pick on Map above to drop an exact pin anywhere.'}
           </div>
         </div>
       ` : `
@@ -1247,8 +1454,29 @@ function openCheckoutDialog(product, group = null) {
     `;
     body.querySelector('#coPayBtn').textContent = `Pay ${fmtMoney(total)} via ArifPay Escrow`;
   };
-  body.querySelector('#coZone').addEventListener('change', syncTotal);
+  body.querySelector('#coZone').addEventListener('input', syncTotal);
   syncTotal();
+
+  body.querySelector('#coPickMapBtn')?.addEventListener('click', () => {
+    openMapLocationPicker({
+      initialLat: pickedDeliveryLoc?.lat,
+      initialLng: pickedDeliveryLoc?.lng,
+      initialLabel: body.querySelector('#coAddr').value || pickedDeliveryLoc?.label,
+      initialZone: body.querySelector('#coZone').value || state.zone,
+      title: state.lang === 'am' ? 'የመላኪያ ቦታ በካርታ ይምረጡ' : 'Pick Delivery / Group Location on Map',
+      onSelect: (loc) => {
+        pickedDeliveryLoc = loc;
+        saveUserLocation(loc);
+        body.querySelector('#coZone').value = loc.zone;
+        body.querySelector('#coAddr').value = loc.label;
+        const note = body.querySelector('#coGpsNote');
+        if (note) note.textContent = `Pinned: ${loc.label} (${loc.lat.toFixed(4)}, ${loc.lng.toFixed(4)})`;
+        const btnG = body.querySelector('#coGpsBtn');
+        if (btnG) btnG.textContent = `✅ ${t(state.lang, 'gpsReady')}`;
+        syncTotal();
+      },
+    });
+  });
 
   body.querySelector('#tgSharePhoneBtn')?.addEventListener('click', () => {
     window.Telegram?.WebApp?.requestContact?.((sent) => {
@@ -1260,23 +1488,31 @@ function openCheckoutDialog(product, group = null) {
     const note = body.querySelector('#coGpsNote');
     const btnGps = body.querySelector('#coGpsBtn');
     if (!navigator.geolocation) {
-      note.textContent = 'GPS not available — your address/zone will be used.';
+      note.textContent = 'GPS not available — use Pick on Map above.';
       return;
     }
     note.textContent = 'Getting GPS location…';
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        saveUserLocation({
-          lat: Number(pos.coords.latitude.toFixed(6)),
-          lng: Number(pos.coords.longitude.toFixed(6)),
-          label: `GPS (${pos.coords.latitude.toFixed(3)}, ${pos.coords.longitude.toFixed(3)})`,
-          source: 'gps',
-        });
+      async (pos) => {
+        const la = Number(pos.coords.latitude.toFixed(6));
+        const lo = Number(pos.coords.longitude.toFixed(6));
+        let loc = { lat: la, lng: lo, label: `GPS (${la.toFixed(3)}, ${lo.toFixed(3)})`, zone: body.querySelector('#coZone').value || state.zone, source: 'gps' };
+        try {
+          const rev = await api(`/api/locations/reverse?lat=${la}&lng=${lo}`);
+          if (rev?.place) {
+            loc = { lat: la, lng: lo, label: rev.place.name, zone: rev.place.zone, source: 'gps' };
+            body.querySelector('#coZone').value = loc.zone;
+            body.querySelector('#coAddr').value = loc.label;
+          }
+        } catch (_) {}
+        pickedDeliveryLoc = loc;
+        saveUserLocation(loc);
         btnGps.textContent = `✅ ${t(state.lang, 'gpsReady')}`;
-        note.textContent = `Using: ${state.userLocation.label}`;
+        note.textContent = `Pinned: ${loc.label} (${la.toFixed(4)}, ${lo.toFixed(4)})`;
+        syncTotal();
       },
       (err) => {
-        note.textContent = `GPS error (${err.message}) — address/zone will be used instead.`;
+        note.textContent = `GPS error (${err.message}) — use Pick on Map above.`;
       },
       { enableHighAccuracy: true, timeout: 8000 }
     );
@@ -1298,15 +1534,17 @@ function openCheckoutDialog(product, group = null) {
       const checkoutBody = {
         product_id: product.id || product.product_id,
         group_id: group?.id || null,
-        delivery_zone: f.delivery_zone.value,
+        delivery_zone: f.delivery_zone.value.trim() || state.zone,
         delivery_address: f.delivery_address.value,
+        delivery_lat: pickedDeliveryLoc?.lat ?? null,
+        delivery_lng: pickedDeliveryLoc?.lng ?? null,
         payment_method: f.payment_method.value,
         lang: state.lang,
       };
-      if (!group && state.userLocation) {
-        checkoutBody.creator_lat = state.userLocation.lat;
-        checkoutBody.creator_lng = state.userLocation.lng;
-        checkoutBody.creator_location_name = f.delivery_address.value.trim() || state.userLocation.label;
+      if (!group && pickedDeliveryLoc) {
+        checkoutBody.creator_lat = pickedDeliveryLoc.lat;
+        checkoutBody.creator_lng = pickedDeliveryLoc.lng;
+        checkoutBody.creator_location_name = f.delivery_address.value.trim() || pickedDeliveryLoc.label;
       }
       const res = await api('/api/orders/checkout', {
         method: 'POST',
@@ -1420,15 +1658,8 @@ async function renderShop(root) {
           <button type="submit" class="btn btn-primary">${esc(t(state.lang, 'searchBtn'))}</button>
         </form>
       </search>
-      <div class="zone-pill-wrap">
-        <label for="zoneSelect" style="font-size:0.8rem;font-weight:700;color:var(--text-muted)">📍 ${esc(t(state.lang, 'zoneLabel'))}</label>
-        <select id="zoneSelect">
-          <option value="addis_ababa" ${state.zone === 'addis_ababa' ? 'selected' : ''}>${esc(t(state.lang, 'zoneAddis'))}</option>
-          <option value="sebeta_hawas" ${state.zone === 'sebeta_hawas' ? 'selected' : ''}>${esc(t(state.lang, 'zoneSebeta'))}</option>
-        </select>
-      </div>
       <button type="button" class="btn btn-sm ${state.userLocation ? 'btn-primary' : 'btn-outline'}" id="shopNearMeBtn">
-        📍 ${state.userLocation ? esc(state.userLocation.label.split(',')[0]) : esc(t(state.lang, 'nearMeBtn'))}
+        🗺️ ${state.userLocation ? esc(state.userLocation.label.split(',')[0]) : esc(t(state.lang, 'pickOnMap'))}
       </button>
     </div>
 
@@ -1501,11 +1732,6 @@ async function renderShop(root) {
     state.search = root.querySelector('#searchInput').value;
     renderShop(root);
   });
-  root.querySelector('#zoneSelect').addEventListener('change', (e) => {
-    state.zone = e.target.value;
-    localStorage.setItem('hgb_zone', state.zone);
-    haptic('light');
-  });
   root.querySelector('#shopNearMeBtn')?.addEventListener('click', openLocationPickerDialog);
   root.querySelectorAll('[data-cat]').forEach((b) => b.addEventListener('click', () => {
     haptic('light');
@@ -1557,14 +1783,16 @@ async function renderGroups(root) {
           : esc(state.lang === 'am' ? 'ርቀቱን ለማየት ቦታዎን ይምረጡ' : 'Set your location to see distance from each group creator')}
       </span>
       <div class="flex-gap">
+        <button type="button" class="btn btn-sm ${state.groupsViewMode !== 'map' ? 'btn-primary' : 'btn-outline'}" id="grpListModeBtn">☰ ${esc(t(state.lang, 'listViewBtn'))}</button>
+        <button type="button" class="btn btn-sm ${state.groupsViewMode === 'map' ? 'btn-primary' : 'btn-outline'}" id="grpMapModeBtn">🗺️ ${esc(t(state.lang, 'mapViewBtn'))}</button>
         ${state.userLocation ? `
           <button type="button" class="btn btn-sm ${state.groupSort === 'nearest' ? 'btn-primary' : 'btn-outline'}" data-gsort="nearest">${esc(t(state.lang, 'sortNearest'))}</button>
           <button type="button" class="btn btn-sm ${state.groupSort !== 'nearest' ? 'btn-primary' : 'btn-outline'}" data-gsort="ending">${esc(t(state.lang, 'sortAlmostFull'))}</button>
         ` : ''}
-        <button type="button" class="btn btn-sm btn-accent" id="grpNearMeBtn">${state.userLocation ? esc(t(state.lang, 'setLocation')) : `📡 ${esc(t(state.lang, 'nearMeBtn'))}`}</button>
+        <button type="button" class="btn btn-sm btn-accent" id="grpNearMeBtn">🗺️ ${state.userLocation ? esc(t(state.lang, 'setLocation')) : esc(t(state.lang, 'pickOnMap'))}</button>
       </div>
     </div>
-    ${groups.length === 0 ? `<div class="card empty-state"><p>${esc(t(state.lang, 'noGroups'))}</p></div>` : `
+    ${state.groupsViewMode === 'map' ? `<div id="groupsMapCanvas" class="groups-map-canvas"></div>` : groups.length === 0 ? `<div class="card empty-state"><p>${esc(t(state.lang, 'noGroups'))}</p></div>` : `
       <div class="groups-grid">
         ${groups.map((g) => {
           const title = state.lang === 'am' ? g.title_am : g.title_en;
@@ -1612,7 +1840,63 @@ async function renderGroups(root) {
     `}
   `;
 
+  root.querySelector('#grpListModeBtn')?.addEventListener('click', () => {
+    state.groupsViewMode = 'list';
+    renderGroups(root);
+  });
+  root.querySelector('#grpMapModeBtn')?.addEventListener('click', () => {
+    state.groupsViewMode = 'map';
+    renderGroups(root);
+  });
   root.querySelector('#grpNearMeBtn')?.addEventListener('click', openLocationPickerDialog);
+  if (state.groupsViewMode === 'map' && typeof window.L !== 'undefined') {
+    if (activeGroupsMap) { try { activeGroupsMap.remove(); } catch (_) {} activeGroupsMap = null; }
+    const mapEl = root.querySelector('#groupsMapCanvas');
+    if (mapEl) {
+      const center = state.userLocation ? [state.userLocation.lat, state.userLocation.lng] : [9.0108, 38.7613];
+      activeGroupsMap = window.L.map(mapEl).setView(center, 11);
+      attachMapLayers(activeGroupsMap);
+      const pts = [];
+      if (state.userLocation) {
+        pts.push([state.userLocation.lat, state.userLocation.lng]);
+        window.L.circleMarker([state.userLocation.lat, state.userLocation.lng], {
+          radius: 9, color: '#1d4ed8', fillColor: '#3b82f6', fillOpacity: 0.9, weight: 2,
+        }).addTo(activeGroupsMap).bindPopup(`<strong>📍 Your Location</strong><br>${esc(state.userLocation.label)}`);
+      }
+      for (const g of groups) {
+        if (!Number.isFinite(Number(g.latitude)) || !Number.isFinite(Number(g.longitude))) continue;
+        const lat = Number(g.latitude);
+        const lng = Number(g.longitude);
+        if (Math.abs(lat) < 0.001 && Math.abs(lng) < 0.001) continue;
+        pts.push([lat, lng]);
+        const title = state.lang === 'am' ? g.title_am : g.title_en;
+        const dist = fmtDistance(g.distance_km);
+        const m = window.L.marker([lat, lng]).addTo(activeGroupsMap);
+        m.bindPopup(`
+          <div class="map-popup-title">${esc(title)}</div>
+          <div class="map-popup-meta">
+            <span class="mono">${esc(g.code)}</span> · <strong style="color:#0f5c42">${fmtMoney(g.group_price)}</strong><br>
+            ${g.paid_count}/${g.target_size} (${esc(fmtSlotsLeft(g.slots_remaining))})<br>
+            📍 ${esc(g.location_name || zoneLabel(g.location_zone))}${dist ? ` · ${esc(dist)}` : ''}
+          </div>
+          <div style="display:flex;gap:0.3rem;flex-wrap:wrap">
+            <button type="button" class="btn btn-sm btn-primary" data-mp-join="${esc(g.code)}">${g.user_join_status && g.user_join_status !== 'NONE' ? esc(t(state.lang, 'viewMyOrder')) : esc(t(state.lang, 'joinGroup'))}</button>
+            <button type="button" class="btn btn-sm btn-outline" data-mp-members="${esc(g.code)}">👥</button>
+          </div>
+        `);
+        m.on('popupopen', (ev) => {
+          const el = ev.popup.getElement();
+          el?.querySelector('[data-mp-join]')?.addEventListener('click', () => {
+            if (g.user_join_status && g.user_join_status !== 'NONE') { state.view = 'orders'; renderApp(); }
+            else openCheckoutDialog({ ...g, id: g.product_id }, g);
+          });
+          el?.querySelector('[data-mp-members]')?.addEventListener('click', () => openGroupMembersDialog(g.code));
+        });
+      }
+      if (pts.length > 1) activeGroupsMap.fitBounds(pts, { padding: [36, 36], maxZoom: 14 });
+      setTimeout(() => activeGroupsMap?.invalidateSize(), 150);
+    }
+  }
   root.querySelectorAll('[data-gsort]').forEach((b) => b.addEventListener('click', () => {
     state.groupSort = b.dataset.gsort;
     renderGroups(root);
@@ -1669,13 +1953,21 @@ async function renderOrders(root) {
           ${o.arifpay_transaction_id ? `<span class="mono">Receipt: ${esc(o.arifpay_transaction_id)}</span>` : ''}
         </div>
         ${renderOrderStepper(o.status)}
-        ${o.delivery_otp ? `
+        ${o.otp_locked ? `
+          <div class="gateway-banner warn" style="margin:0.35rem 0;border-color:var(--danger);background:var(--danger-soft);color:#991b1b">
+            🔒 <strong>${state.lang === 'am' ? 'የDelivery OTP ኮድ ተቆልፏል' : 'Delivery OTP Locked'}</strong> — ${state.lang === 'am' ? 'ብዙ የተሳሳቱ ሙከራዎች ስለተደረጉ አድሚንን ያነጋግሩ።' : 'Too many failed attempts. Contact Admin to unlock before handover.'}
+          </div>
+        ` : o.delivery_otp ? `
           <div class="otp-box">
             <div>
               <div style="font-size:0.78rem;font-weight:700;color:var(--primary)">${esc(t(state.lang, 'otpTitle'))}</div>
               <div style="font-size:0.72rem;color:var(--text-muted)">${esc(t(state.lang, 'otpNote'))}</div>
             </div>
             <div class="otp-digits">${esc(o.delivery_otp)}</div>
+          </div>
+        ` : o.status === 'ESCROW_HELD' ? `
+          <div style="font-size:0.78rem;color:var(--text-muted);background:var(--surface-muted);padding:0.45rem 0.7rem;border-radius:8px">
+            ⏳ ${state.lang === 'am' ? 'ቡድኑ ሲሞላ ልዩ ባለ 6 አሃዝ Delivery OTP ኮድዎ እዚህ ይታያል።' : 'Your private 6-digit Delivery OTP will appear here as soon as the group fills.'}
           </div>
         ` : ''}
         <div class="flex-gap">
@@ -1796,11 +2088,14 @@ async function renderProfile(root) {
             ${isPlaceholderPhone ? `<span class="hint" style="color:var(--accent-hover)">Add your real phone number so telebirr/M-Pesa checkout works.</span>` : ''}
           </div>
           <div class="field">
-            <label for="pfZone">Default Delivery Zone</label>
-            <select id="pfZone" name="zone">
-              <option value="addis_ababa" ${u.zone === 'addis_ababa' ? 'selected' : ''}>Addis Ababa</option>
-              <option value="sebeta_hawas" ${u.zone === 'sebeta_hawas' ? 'selected' : ''}>Sebeta Hawas</option>
-            </select>
+            <label for="pfZone">Default City / Location Zone (Unlimited)</label>
+            <div class="flex-gap">
+              <input id="pfZone" name="zone" type="text" value="${esc(u.zone || 'addis_ababa')}" placeholder="e.g. Addis Ababa, Adama, Hawassa..." style="flex:1" />
+              <button type="button" class="btn btn-sm btn-accent" id="pfPickMapBtn">🗺️ ${esc(t(state.lang, 'pickOnMap'))}</button>
+            </div>
+            <input type="hidden" id="pfLat" name="latitude" value="${esc(u.latitude ?? '')}" />
+            <input type="hidden" id="pfLng" name="longitude" value="${esc(u.longitude ?? '')}" />
+            <input type="hidden" id="pfLocName" name="location_name" value="${esc(u.location_name ?? '')}" />
           </div>
           <div class="field">
             <label for="pfLang">Language / ቋንቋ</label>
@@ -1938,16 +2233,39 @@ async function renderProfile(root) {
     });
   });
 
+  root.querySelector('#pfPickMapBtn')?.addEventListener('click', () => {
+    openMapLocationPicker({
+      initialLat: root.querySelector('#pfLat').value || u.latitude,
+      initialLng: root.querySelector('#pfLng').value || u.longitude,
+      initialLabel: root.querySelector('#pfAddr').value || u.location_name || u.address,
+      initialZone: root.querySelector('#pfZone').value || u.zone,
+      onSelect: (loc) => {
+        root.querySelector('#pfZone').value = loc.zone;
+        root.querySelector('#pfAddr').value = loc.label;
+        root.querySelector('#pfLat').value = loc.lat;
+        root.querySelector('#pfLng').value = loc.lng;
+        root.querySelector('#pfLocName').value = loc.label;
+        saveUserLocation(loc);
+        toast(`Map pin ready: ${loc.label}`);
+      },
+    });
+  });
+
   root.querySelector('#profileForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = e.target;
     try {
       const payload = {
         full_name: f.full_name.value.trim(),
-        zone: f.zone.value,
+        zone: f.zone.value.trim() || 'addis_ababa',
         language: f.language.value,
         address: f.address.value.trim(),
+        location_name: f.location_name?.value || f.address.value.trim(),
       };
+      if (f.latitude?.value && f.longitude?.value) {
+        payload.latitude = Number(f.latitude.value);
+        payload.longitude = Number(f.longitude.value);
+      }
       if (f.phone.value.trim()) {
         payload.phone = f.phone.value.trim();
         payload.telebirr_phone = f.phone.value.trim();
@@ -1967,6 +2285,15 @@ async function renderProfile(root) {
 }
 
 async function renderApp() {
+  // Enforce guest & role-based route access so unnecessary views cannot be opened
+  if (!state.user && state.view !== 'shop') {
+    state.view = 'shop';
+  } else if (state.user) {
+    const allowed = getAllowedViewsForUser(state.user);
+    if (!allowed.includes(state.view)) {
+      state.view = allowed[0] || 'shop';
+    }
+  }
   updateChromeText();
   const root = document.querySelector('#viewRoot');
   const helpers = { toast, openGenericDialog, openAuthDialog, refreshPublicConfig, renderApp };

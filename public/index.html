@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0f5c42" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
   <link rel="icon" type="image/png" href="/assets/hibret-gebeya-icon-192.png?v=14" />
   <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png?v=14" />
   <link rel="manifest" href="/manifest.json?v=14" />
@@ -11,10 +12,12 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Ethiopic:wght@400;600;700;800&family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/css/styles.css?v=14" />
+  <link rel="stylesheet" href="/vendor/leaflet/leaflet.css?v=15" />
+  <link rel="stylesheet" href="/css/styles.css?v=18" />
+  <script src="/vendor/leaflet/leaflet.js?v=15" defer></script>
   <script src="https://telegram.org/js/telegram-web-app.js" defer></script>
 </head>
-<body>
+<body class="is-guest">
   <header class="topbar">
     <div class="topbar-inner">
       <button type="button" class="brand" id="brandHomeBtn" aria-label="ህብረት ገበያ · Hibret Gebeya Home">
@@ -24,7 +27,7 @@
         <span class="visually-hidden" id="brandSubText">አዲስ አበባ እና ሰበታ ሀዋስ</span>
       </button>
 
-      <nav class="nav-tabs" aria-label="Main navigation">
+      <nav class="nav-tabs" id="mainNavTabs" aria-label="Main navigation">
         <button type="button" class="nav-btn" data-view="shop" aria-current="page">ገበያ</button>
         <button type="button" class="nav-btn" data-view="groups">ቡድኖች</button>
         <button type="button" class="nav-btn" data-view="orders">ትዕዛዞቼ</button>
@@ -71,10 +74,12 @@
     </div>
   </footer>
 
-  <nav class="bottom-nav" aria-label="Mobile navigation">
+  <nav class="bottom-nav" id="mobileBottomNav" aria-label="Mobile navigation">
     <button type="button" data-view="shop" aria-current="page"><span>🛍️</span><span class="bn-lbl">ገበያ</span></button>
     <button type="button" data-view="groups"><span>🔥</span><span class="bn-lbl">ቡድኖች</span></button>
     <button type="button" data-view="orders"><span>📦</span><span class="bn-lbl">ትዕዛዞቼ</span></button>
+    <button type="button" data-view="vendor" id="bnVendorBtn"><span>🏪</span><span class="bn-lbl">ሻጭ</span></button>
+    <button type="button" data-view="affiliate" id="bnAffiliateBtn"><span>🤝</span><span class="bn-lbl">አፊሊዬት</span></button>
     <button type="button" data-view="profile"><span>👤</span><span class="bn-lbl">መለያ</span></button>
     <button type="button" data-view="admin" id="bnAdminBtn"><span>🛡️</span><span class="bn-lbl">አድሚን</span></button>
   </nav>
@@ -128,6 +133,14 @@
     <div class="dialog-body" id="membersDialogBody"></div>
   </dialog>
 
+  <dialog id="mapPickerDialog" closedby="any" aria-labelledby="mapPickerDialogTitle">
+    <div class="dialog-header">
+      <h1 id="mapPickerDialogTitle">Pick Location on Map / ቦታ በካርታ ይምረጡ</h1>
+      <button type="button" class="close-btn" data-close-dialog="mapPickerDialog" aria-label="Close">×</button>
+    </div>
+    <div class="dialog-body" id="mapPickerDialogBody"></div>
+  </dialog>
+
   <dialog id="genericDialog" closedby="any" aria-labelledby="genericDialogTitle">
     <div class="dialog-header">
       <h1 id="genericDialogTitle">Details</h1>
@@ -138,6 +151,6 @@
 
   <div class="toast-region" id="toastRegion" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js?v=14"></script>
+  <script type="module" src="/js/app.js?v=18"></script>
 </body>
 </html>

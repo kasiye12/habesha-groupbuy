@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const { pool } = require('../db/pool');
 const { authenticate, optionalAuth } = require('../middleware/auth');
-const { ETHIOPIA_LOCATIONS, isValidCoord, attachDistance } = require('../services/geoService');
+const { ETHIOPIA_LOCATIONS, isValidCoord, attachDistance, searchPlaces, reverseGeocode } = require('../services/geoService');
 
 function firstGrapheme(str) {
   const chars = Array.from(String(str || '').trim());
@@ -173,6 +173,28 @@ const router = express.Router();
 
 router.get('/locations/presets', (_req, res) => {
   res.json({ locations: ETHIOPIA_LOCATIONS });
+});
+
+router.get('/locations/search', async (req, res) => {
+  try {
+    const results = await searchPlaces(req.query.q || '');
+    res.json({ results });
+  } catch (err) {
+    res.status(500).json({ error: err.message, results: [] });
+  }
+});
+
+router.get('/locations/reverse', async (req, res) => {
+  try {
+    const { lat, lng } = req.query;
+    if (!isValidCoord(lat, lng)) {
+      return res.status(400).json({ error: 'Valid lat and lng are required.' });
+    }
+    const place = await reverseGeocode(lat, lng);
+    res.json({ place });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 router.get('/categories', async (_req, res) => {

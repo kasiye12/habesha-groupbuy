@@ -437,7 +437,7 @@ router.post('/admin/affiliates', authenticate, requireRole('admin'), async (req,
          VALUES ('affiliate', ?, ?, ?, ?, 'am', ?, ?, ?, ?, ?)`,
         [
           String(full_name).trim(), cleanPhone, email ? String(email).trim() : null, pwHash,
-          zone === 'sebeta_hawas' ? 'sebeta_hawas' : 'addis_ababa',
+          String(zone || '').trim().slice(0, 100) || 'addis_ababa',
           telebirr_phone || cleanPhone, bank_short_code || null, bank_account_number || null, bank_account_name || null,
         ]
       );

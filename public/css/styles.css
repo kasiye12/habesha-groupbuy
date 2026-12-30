@@ -175,6 +175,22 @@ body.is-tg-miniapp .brand-logo {
   flex-wrap: wrap;
 }
 
+/* Hide navigation bars completely before login (minimal guest experience) */
+body.is-guest .nav-tabs,
+body.is-guest .bottom-nav,
+body.is-guest #gatewayBanner {
+  display: none !important;
+}
+
+body.is-guest .container {
+  padding-block-end: 2rem;
+}
+
+.nav-btn.hidden,
+.bottom-nav button.hidden {
+  display: none !important;
+}
+
 .nav-btn {
   border: 1px solid transparent;
   background: transparent;
@@ -2473,4 +2489,115 @@ body.is-tg-miniapp .site-footer {
   font-size: 0.82rem;
   font-weight: 700;
   margin-block-end: 0.75rem;
+}
+
+/* =========================================================
+ * Interactive Leaflet Map Picker & Groups Map View
+ * ========================================================= */
+#mapPickerDialog {
+  width: min(820px, calc(100vw - 1rem));
+}
+
+.map-search-row {
+  display: flex;
+  gap: 0.45rem;
+  margin-block-end: 0.5rem;
+}
+
+.map-search-row input {
+  flex: 1;
+}
+
+.map-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  max-height: 165px;
+  overflow-y: auto;
+  margin-block-end: 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.3rem;
+  background: var(--surface);
+}
+
+.map-search-results:empty {
+  display: none;
+}
+
+.map-search-item {
+  border: none;
+  background: transparent;
+  text-align: start;
+  padding: 0.42rem 0.6rem;
+  border-radius: 7px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.82rem;
+  color: var(--text);
+}
+
+.map-search-item:hover {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.map-picker-canvas {
+  width: 100%;
+  height: min(410px, 52vh);
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  overflow: hidden;
+  background: var(--surface-muted);
+  z-index: 1;
+}
+
+.groups-map-canvas {
+  width: 100%;
+  height: min(520px, 65vh);
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  overflow: hidden;
+  box-shadow: var(--shadow);
+  background: var(--surface-muted);
+  z-index: 1;
+}
+
+.map-picked-card {
+  margin-block-start: 0.65rem;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 0.65rem 0.8rem;
+}
+
+.map-presets-scroll {
+  display: flex;
+  gap: 0.35rem;
+  overflow-x: auto;
+  padding-block: 0.4rem 0.2rem;
+  margin-block-end: 0.35rem;
+}
+
+.map-presets-scroll button {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.leaflet-popup-content {
+  font-family: var(--font-sans);
+  min-width: 195px;
+}
+
+.map-popup-title {
+  font-weight: 800;
+  font-size: 0.9rem;
+  margin-bottom: 0.2rem;
+  color: var(--text);
+}
+
+.map-popup-meta {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin-bottom: 0.4rem;
 }
